@@ -42,6 +42,13 @@ jobs:
           key: fuzz-corpus-${{ matrix.target }}-${{ github.run_id }}
           restore-keys: fuzz-corpus-${{ matrix.target }}-
 
+      # make fuzz fetches the Lua core (download-lua → scripts/ci/fetch-lua.sh).
+      - name: Cache the Lua tarball
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/picodeck/lua-5.4.7.tar.gz
+          key: lua-5.4.7-9fbf5e28
+
       - name: Fuzz 120 s
         run: make fuzz FUZZ_TARGETS=${{ matrix.target }} FUZZ_SECONDS=120
 

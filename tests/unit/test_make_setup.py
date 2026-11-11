@@ -1,11 +1,13 @@
 """What a fresh clone needs from the Makefile. Run: python3 -m pytest tests/unit/test_make_setup.py
 
-A plain `git clone` brings no submodules and no FatFS sources (they are
-gitignored; only ffconf.h and port/diskio_spi.c are tracked), so `make setup`
-has to fetch FatFS and the build targets have to name the missing submodules
-instead of failing later inside CMake. These run the real Makefile in a small
-scratch tree, with a stand-in for scripts/ci/fetch-fatfs.sh.
+A plain `git clone` brings no submodules and no Lua or FatFS sources (they are
+gitignored; only FatFS's ffconf.h and port/diskio_spi.c are tracked), so
+`make setup` has to fetch them and the build targets have to name the missing
+submodules instead of failing later inside CMake. These run the real Makefile
+in a small scratch tree, with stand-ins for scripts/ci/fetch-fatfs.sh and
+scripts/ci/fetch-lua.sh.
 """
+import os
 import shutil
 import subprocess
 from pathlib import Path
@@ -35,11 +37,63 @@ def tree(tmp_path):
     script.write_text("#!/bin/sh\necho ran >> fetched.log\n"
                       "cd third_party/fatfs && touch " + " ".join(FATFS_FETCHED) + "\n")
     script.chmod(0o755)
+    lua = tmp_path / "scripts" / "ci" / "fetch-lua.sh"
+    lua.write_text('#!/bin/sh\necho "$1" >> lua-fetched.log\n'
+                   'mkdir -p "$1/src" && touch "$1/src/lua.h"\n')
+    lua.chmod(0o755)
     return tmp_path
 
 
 def fatfs_ran(tree):
     return (tree / "fetched.log").exists()
+
+
+def make_lua(tree):
+    # download-lua ends by patching luaconf.h (`cmake -P
+    # cmake/picodeck_lua.cmake`), which needs the real Lua sources, so a
+    # stand-in cmake on PATH only records its arguments in cmake.log.
+    bin_dir = tree / "bin"
+    bin_dir.mkdir()
+    cmake = bin_dir / "cmake"
+    cmake.write_text('#!/bin/sh\necho "$@" >> "$(dirname "$0")/../cmake.log"\n')
+    cmake.chmod(0o755)
+    env = {**os.environ, "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}"}
+    return subprocess.run(["make", "-C", str(tree), "download-lua"],
+                          capture_output=True, text=True, timeout=30, env=env)
+
+
+def lua_fetches(tree):
+    log = tree / "lua-fetched.log"
+    return log.read_text().split() if log.exists() else []
+
+
+LUA_PATCH = "-DLUA_SRC_DIR=third_party/lua-5.4/src -P cmake/picodeck_lua.cmake"
+
+
+def test_download_lua_fetches_a_fresh_clone(tree):
+    result = make_lua(tree)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert lua_fetches(tree) == ["third_party/lua-5.4"]
+    assert (tree / "third_party" / "lua-5.4" / "src" / "lua.h").exists()
+    assert LUA_PATCH in (tree / "cmake.log").read_text()
+
+
+def test_download_lua_leaves_a_complete_copy_alone(tree):
+    (tree / "third_party" / "lua-5.4" / "src").mkdir(parents=True)
+    (tree / "third_party" / "lua-5.4" / "src" / "lua.h").write_text("x")
+    result = make_lua(tree)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert lua_fetches(tree) == []
+    assert "already present" in result.stdout
+    # The patch still runs: it also fixes a copy extracted before it existed.
+    assert LUA_PATCH in (tree / "cmake.log").read_text()
+
+
+def test_download_lua_fails_when_the_fetch_does(tree):
+    (tree / "scripts" / "ci" / "fetch-lua.sh").write_text("#!/bin/sh\nexit 7\n")
+    result = make_lua(tree)
+    assert result.returncode != 0
+    assert not (tree / "cmake.log").exists()
 
 
 def test_download_fatfs_fetches_a_fresh_clone(tree):
@@ -101,6 +155,7 @@ def test_build_fetches_its_sources_itself():
     out = subprocess.run(["make", "-C", str(ROOT), "-n", "build", "PICO_SDK_PATH=/nonexistent"],
                          capture_output=True, text=True, timeout=30).stdout
     assert "fetch-fatfs.sh" in out and "picodeck_lua.cmake" in out
+    assert "fetch-lua.sh" in out
 
 
 def test_simulator_run_uses_the_checkout_as_the_card():
