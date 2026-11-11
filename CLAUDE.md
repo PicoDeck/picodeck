@@ -17,7 +17,7 @@ This file keeps only what applies across the tree. Record subsystem behaviour in
 
 ### Prerequisites
 
-A clone needs its submodules: `git clone --recurse-submodules`, or `git submodule update --init --recursive` afterwards (`make` names the fix when `third_party/` is empty). Lua and FatFS's upstream files are not tracked: `make setup` fetches them (`download-lua`, `download-fatfs` → `scripts/ci/fetch-fatfs.sh`), and `make build`, `make test-unit` and `make fuzz` do too.
+A clone needs its submodules: `git clone --recurse-submodules`, or `git submodule update --init --recursive` afterwards (`make` names the fix when `third_party/` is empty). Lua and FatFS's upstream files are not tracked: `make setup` fetches them (`download-lua` → `scripts/ci/fetch-lua.sh`, `download-fatfs` → `scripts/ci/fetch-fatfs.sh`), and `make build`, `make test-unit` and `make fuzz` do too. Both scripts keep the archive in `~/.cache/picodeck` (the workflows cache it) and check its SHA-256; when www.lua.org fails, `fetch-lua.sh` takes the same tarball from Debian's, then Fedora's, source archive.
 
 **Fedora/Linux:**
 ```bash

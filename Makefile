@@ -7,11 +7,10 @@
 
 PICO_BOARD ?= pimoroni_pico_plus2_w_rp2350
 BUILD_DIR := build
+# Messages only: scripts/ci/fetch-lua.sh and fetch-fatfs.sh pin the files
+# (and their SHA-256s) they download.
 LUA_VERSION := 5.4.7
 FATFS_VERSION := R0.15
-
-# Lua download URL
-LUA_URL := https://www.lua.org/ftp/lua-$(LUA_VERSION).tar.gz
 
 # Third-party directories
 LUA_DIR := third_party/lua-5.4
@@ -132,12 +131,7 @@ download-lua:
 		echo "  ✓ Lua $(LUA_VERSION) already present at $(LUA_DIR)"; \
 	else \
 		echo "Downloading Lua $(LUA_VERSION)..."; \
-		mkdir -p third_party; \
-		cd third_party && \
-		curl -fLO --retry 5 --retry-delay 10 --retry-all-errors --connect-timeout 30 $(LUA_URL) && \
-		tar -xzf lua-$(LUA_VERSION).tar.gz && \
-		mv lua-$(LUA_VERSION) lua-5.4 && \
-		rm lua-$(LUA_VERSION).tar.gz && \
+		bash scripts/ci/fetch-lua.sh $(LUA_DIR) && \
 		echo "  ✓ Lua $(LUA_VERSION) extracted to $(LUA_DIR)"; \
 	fi
 	@# luaconf.h hard-codes LUA_32BITS/LUAI_MAXSTACK; patch it to honour the

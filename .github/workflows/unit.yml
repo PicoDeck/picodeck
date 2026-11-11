@@ -45,6 +45,14 @@ jobs:
       - name: Fetch the FatFS sources
         run: scripts/ci/fetch-fatfs.sh
 
+      # test_lua_hook_arm compiles the Lua core, which make test-unit fetches
+      # (download-lua → scripts/ci/fetch-lua.sh, cached like the FatFS zip).
+      - name: Cache the Lua tarball
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/picodeck/lua-5.4.7.tar.gz
+          key: lua-5.4.7-9fbf5e28
+
       - name: C unit tests (ctest)
         run: make test-unit UNIT_CC=clang
 

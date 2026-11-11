@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # FatFS R0.15 upstream sources only; ffconf.h and port/diskio_spi.c are tracked.
-# Used by the firmware build (fetch-firmware-deps.sh) and the unit tests, which
-# compile ff.c for test_mv_op. elm-chan.org does not always answer CI runners,
+# Used by the firmware builds (fetch-firmware-deps.sh, release.yml) and the
+# unit tests, which compile ff.c for test_mv_op. elm-chan.org does not always answer CI runners,
 # so the zip is kept in FATFS_ZIP_CACHE (default ~/.cache/picodeck, which the
 # workflows persist with actions/cache) and checked against its SHA-256.
 set -euo pipefail
