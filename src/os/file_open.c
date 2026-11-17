@@ -63,6 +63,56 @@ static void log_list(const char *ext, const open_with_view_t *v) {
   open_log("[OPEN] %s", line);
 }
 
+// A folder: an app folder (spec 6.3) runs as that app, anything else is "not
+// a file". Because it runs with whatever its app.json asks for, only a caller
+// with root-filesystem may (spec 6.2). The id is checked here, before the
+// caller ends, as the launcher would refuse it afterwards. Touches none of
+// the launcher's slots: the caller may be in one (launcher_app_folder_id).
+static file_open_status_t open_app_folder(const fs_access_t *access, const char *canon,
+                                          char *why, size_t why_len) {
+  char id[80];
+  if (!launcher_app_folder_id(canon, id, sizeof(id)))
+    return fail(FILE_OPEN_NOT_A_FILE, why, why_len, "not a file");
+  if (open_check(access, canon, true) != OPEN_CHECK_OK)
+    return fail(FILE_OPEN_APP_FOLDER, why, why_len,
+                "opening an app folder needs root-filesystem");
+  // The app entry's path holds 127 characters.
+  if (strlen(canon) >= sizeof(((app_entry_t *)0)->path))
+    return fail(FILE_OPEN_BAD_PATH, why, why_len, "bad path");
+  const char *bad = NULL;
+  const char *other = NULL;
+  if (!app_manifest_id_valid(id))
+    bad = APP_ID_INVALID_REASON;
+  else if (app_manifest_id_reserved(id))
+    bad = APP_ID_RESERVED_REASON;
+  else if ((other = launcher_app_path(id)) != NULL && strcmp(other, canon) != 0) {
+    // Another folder with an installed app's id would share its /data folder.
+    char reason[128];
+    snprintf(reason, sizeof(reason), "an installed app already has the id %s", id);
+    char msg[160];
+    snprintf(msg, sizeof(msg), "Can't run it: %s", reason);
+    toast_push(msg, TOAST_STYLE_INFO);
+    open_log("[OPEN] toast: %s", msg);
+    return fail(FILE_OPEN_ID_CLASH, why, why_len, reason);
+  }
+  if (bad) {
+    char msg[160];
+    snprintf(msg, sizeof(msg), "Can't run it: %s", bad);
+    toast_push(msg, TOAST_STYLE_INFO);
+    open_log("[OPEN] toast: %s", msg);
+    return fail(FILE_OPEN_ID_CLASH, why, why_len, bad);
+  }
+  open_hop_t hop;
+  memset(&hop, 0, sizeof(hop));
+  hop.kind = OPEN_HOP_APP;
+  snprintf(hop.path, sizeof(hop.path), "%s", canon);
+  open_log("[OPEN] app folder %s -> %s", canon, id);
+  if (!open_session_set_request_after(&hop, launcher_get_app_uptime_ms(),
+                                      launcher_app_input_since_start()))
+    return fail(FILE_OPEN_NO_MEMORY, why, why_len, "out of memory");
+  return FILE_OPEN_OK;
+}
+
 file_open_status_t file_open_request(const char *path, unsigned flags, char *why,
                                      size_t why_len) {
   char canon[OPEN_PATH_MAX];
@@ -80,7 +130,7 @@ file_open_status_t file_open_request(const char *path, unsigned flags, char *why
   if (!sdcard_stat(canon, &st))
     return fail(FILE_OPEN_NOT_FOUND, why, why_len, "not found");
   if (st.is_dir)
-    return fail(FILE_OPEN_NOT_A_FILE, why, why_len, "not a file");
+    return open_app_folder(&access, canon, why, why_len);
 
   char ext[FT_EXT_MAX + 1];
   if (!ft_ext_of(canon, ext))
@@ -109,13 +159,20 @@ file_open_status_t file_open_request(const char *path, unsigned flags, char *why
   // resolution, so it is never the default and never listed. It is the
   // last handler.
   bool script_dropped = false;
+  bool script_was_default = false;  // of the full list: the hidden default
+  ft_resolution_t res;
   const app_identity_t *me = app_identity_current();
   if (!(me && me->root_fs) && n > 0 && strcmp(h[n - 1].id, FT_RUN_SCRIPT_ID) == 0) {
+    ft_resolve(store, h, n, ext, false, &res);
+    if (res.verdict == FT_USE)
+      script_was_default = res.use == n - 1;
+    for (int i = 0; i < res.n_rows && res.verdict == FT_ASK; i++)
+      if (res.rows[i].handler == n - 1 && res.rows[i].is_default)
+        script_was_default = true;
     n--;
     script_dropped = true;
   }
 
-  ft_resolution_t res;
   ft_resolve(store, h, n, ext, (flags & FILE_OPEN_ASK) != 0, &res);
 
   int use = -1;
@@ -154,7 +211,9 @@ file_open_status_t file_open_request(const char *path, unsigned flags, char *why
         .selected = 0,
         .show_always = true,
         .always_label = always_label,
-        .always = res.always,
+        // A list the caller sees must not silently replace the default it
+        // cannot see (Run script, dropped for it): unticked then.
+        .always = res.always && !script_was_default,
     };
     log_list(ext, &view);
     int row = open_with_run(&view);

@@ -29,7 +29,11 @@ typedef enum {
 //
 // In order: open_canon (BAD_PATH); the caller must be able to read the path
 // itself (DENIED, before anything about the file is looked at); the file must
-// exist (NOT_FOUND) and not be a folder (NOT_A_FILE); it needs an extension
+// exist (NOT_FOUND); a folder holding app.json and main.lua/main.elf is an app
+// folder: APP_FOLDER unless the caller has root-filesystem, ID_CLASH for an
+// id the launcher would refuse (invalid or script. reserved: its reason text)
+// or an installed app's with another path, else it runs as that app; any
+// other folder is NOT_A_FILE; it needs an extension
 // (NO_APP); then /system/file-types.json and the launcher's handlers decide
 // (ft_resolve), without Run script unless the caller has root-filesystem (a
 // sandboxed app could plant a script to reach another script's data): no

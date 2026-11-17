@@ -109,8 +109,17 @@ A script:
 - **Identity.** `<name>` is the file name without `.lua`, with every character outside letters, digits, `.`, `_` and `-` turned into `_` (so is a leading `.`, the second dot of a `..`, and a trailing `.`: `a..b.lua` gives `script.a._b`), in lower case. To run as a script the file name is at most 63 characters and its folder at most 127 (an editor still opens longer ones). Two scripts with the same name in different folders share one data folder `/data/script.<name>`. If an installed app already has the id `script.<name>`, `sys.open` refuses (`false, "an installed app already has the id script.<name>"`).
 - **Saved LLM Chat programs** open this way from the File Manager, but a program that uses its `programs/<name>.data/` folder won't find it there.
 
+## App folders
+
+A folder that holds `app.json` plus `main.lua` or `main.elf` opens as that app, wherever it is on the card: the same id, `/data/<id>` folder and `requirements` as if it were installed in `/apps`. It is not added to the launcher's list. It runs with the permissions its own `app.json` asks for, and there is no confirmation: it is the owner's own card.
+
+- **The asking app needs `root-filesystem`** (in practice the File Manager). Otherwise a sandboxed app could write an app folder into its own `/data/<id>/` whose `app.json` asks for `root-filesystem`, open it, and gain access it doesn't have. A sandboxed caller gets `false, "opening an app folder needs root-filesystem"`, for any folder that is an app folder, including its own.
+- **The id must be usable.** An id the launcher would refuse (`"invalid app id in app.json"`, or one starting with `script.`: `"the id prefix script. is reserved for Run script"`) is refused by `sys.open` too, before your app ends, with that text and a toast.
+- **An id clash is refused.** If an installed app has the same id, `sys.open` returns `false, "an installed app already has the id <id>"` and shows a toast, unless the folder is that installed app's own folder, which simply runs it.
+- A folder that is not an app folder is still `"not a file"`.
+
 ## The caller check
 
 `sys.open` refuses a path the asking app could not read itself (`false, "permission denied"`), before it looks at the file at all, so a refused app learns nothing about it. A sandboxed app can only hand over files in its own folders (or those it was itself given), so it cannot use another app to read `/data/<another app>/`. An app with `root-filesystem`, such as the File Manager, can open anything.
 
-The other refusals are `"bad path"` (not an absolute path, or one with `..`), `"not found"`, `"not a file"` (a folder), `"no app opens files without an extension"`, and `"out of memory"`. The full list is in the [API reference](API-System-and-Config.md#picocalcsysopenpath--opts).
+The other refusals are `"bad path"` (not an absolute path, or one with `..`), `"not found"`, `"not a file"` (a folder that is not an [app folder](#app-folders)), `"no app opens files without an extension"`, and `"out of memory"`. The full list is in the [API reference](API-System-and-Config.md#picocalcsysopenpath--opts).

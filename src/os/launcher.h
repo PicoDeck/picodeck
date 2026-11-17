@@ -1,5 +1,6 @@
 #pragma once
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 
 #include "file_types.h"
@@ -36,10 +37,18 @@ bool launcher_launch_by_name(const char *name);
 bool launcher_launch_by_name_file(const char *name, const char *file);
 
 // The handlers of file types (spec 5.2): every listed app with a non-empty
-// `opens` (and a valid id), as {id, name, opens}, at most `max`; hidden apps
-// never are. The pointers are into the launcher's table and stay valid until
-// the next scan. Returns the count.
+// `opens` and a valid, unreserved id (script. ids are skipped), as {id, name,
+// opens}, at most `max`; hidden apps never are. Run script is appended last.
+// The pointers are into the launcher's table (Run script's are constants) and
+// stay valid until the next scan. Returns the count.
 int launcher_handlers(ft_handler_t *out, int max);
+
+// Is `canon` (canonical) a folder holding app.json and main.lua or main.elf
+// (spec 6.3)? Then `id` gets the id app_manifest_parse reads from it (not yet
+// checked: app_manifest_id_valid / _reserved are the caller's). Touches no
+// launcher slot: the caller may be an app the session runs. Uses one umm block
+// for the length of the call.
+bool launcher_app_folder_id(const char *canon, char *id, size_t n);
 
 // A listed app's directory ("/apps/<dir>") by id, or NULL.
 const char *launcher_app_path(const char *id);

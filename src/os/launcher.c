@@ -864,7 +864,7 @@ static bool run_app_entry(app_entry_t *app, int idx) {
   // escape it ("../evil", "a/b") instead of sandboxing the app into someone
   // else's directory.
   if (!app_manifest_id_valid(app->id)) {
-    launcher_refuse(app, "Cannot launch app:", "invalid app id in app.json",
+    launcher_refuse(app, "Cannot launch app:", APP_ID_INVALID_REASON,
                     app->id, heap, "Use 1-79 of A-Z a-z 0-9 . _ - in \"id\".");
     return false;
   }
@@ -872,7 +872,7 @@ static bool run_app_entry(app_entry_t *app, int idx) {
   // "script." ids are Run script's: an app with one would own a script's
   // data folder (and a sandboxed app could plant a script to reach it).
   if (!app->is_script && app_manifest_id_reserved(app->id)) {
-    launcher_refuse(app, "Cannot launch app:", "the id prefix script. is reserved for Run script",
+    launcher_refuse(app, "Cannot launch app:", APP_ID_RESERVED_REASON,
                     app->id, heap, "Use another \"id\" in app.json.");
     return false;
   }
@@ -1064,13 +1064,18 @@ static app_entry_t *session_load(open_hop_t *hop) {
     return app_manifest_script_entry(hop->path, app) ? app : NULL;
   }
   char *slash = strrchr(hop->path, '/');
-  if (!s_apps || !slash || slash == hop->path || !slash[1])
+  if (!s_apps || !slash || !slash[1])
     return NULL;
   app_entry_t *app = &s_apps[SESSION_SLOT];
   memset(app, 0, sizeof(*app));
-  *slash = '\0';
-  bool ok = app_entry_load(hop->path, slash + 1, app, false, true);
-  *slash = '/';
+  bool ok;
+  if (slash == hop->path) {
+    ok = app_entry_load("", slash + 1, app, false, true);  // a folder at the card's root
+  } else {
+    *slash = '\0';
+    ok = app_entry_load(hop->path, slash + 1, app, false, true);
+    *slash = '/';
+  }
   return ok ? app : NULL;
 }
 
@@ -1688,6 +1693,35 @@ int launcher_handlers(ft_handler_t *out, int max) {
     n++;
   }
   return n;
+}
+
+bool launcher_app_folder_id(const char *canon, char *id, size_t n) {
+  const char *slash = canon ? strrchr(canon, '/') : NULL;
+  if (!slash || !slash[1] || !id || n == 0)
+    return false;
+  unsigned files = 0;
+  sdcard_list_dir(canon, on_app_file, &files);
+  if (!(files & AF_JSON) || !(files & (AF_LUA | AF_ELF)))
+    return false;
+  char path[OPEN_PATH_MAX + 16];
+  if (snprintf(path, sizeof(path), "%s/app.json", canon) >= (int)sizeof(path))
+    return false;
+  int json_len = 0;
+  char *json = sdcard_read_file(path, &json_len);
+  if (!json)
+    return false;
+  // A temporary entry, not a slot: the caller may itself be SESSION_SLOT's.
+  app_entry_t *tmp = umm_malloc(sizeof(*tmp));
+  if (!tmp) {
+    umm_free(json);
+    return false;
+  }
+  memset(tmp, 0, sizeof(*tmp));
+  app_manifest_parse(json, json_len > 0 ? (size_t)json_len : 0, slash + 1, tmp);
+  snprintf(id, n, "%s", tmp->id);
+  umm_free(tmp);
+  umm_free(json);
+  return true;
 }
 
 const char *launcher_app_path(const char *id) {

@@ -17,6 +17,8 @@ These variables are automatically set when your app is launched:
 
 A loose `.lua` file run by [Run script](Opening-Files.md#lua-files-run-script) has `APP_ID` `script.<name>` (the file name without `.lua`, sanitised to the id rules and folded), `APP_DIR` its folder and `APP_FILE` `nil`. It may read only the files directly in that folder (not subfolders), read and write `/data/script.<name>`, and read `/system/lib`; it declares no requirements. The prefix `script.` is reserved: the launcher refuses an app whose `id` starts with it (any case), and only an app with `root-filesystem` can run a script, so a sandboxed app cannot plant one to reach a script's data folder.
 
+Opening an [app folder](Opening-Files.md#app-folders) with `picocalc.sys.open` needs `root-filesystem` too: the folder runs with whatever its own `app.json` asks for, so a sandboxed app could otherwise write one into its own `/data/<id>/` asking for `root-filesystem` and open it. Native apps are not sandboxed today, so this check matters for Lua callers.
+
 These globals are **copies for your convenience**. The OS enforces the sandbox
 and the per-app stores from its own record of the running app, so changing
 them grants nothing.

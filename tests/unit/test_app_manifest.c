@@ -458,7 +458,7 @@ static void test_script_entry(void) {
   CHECK(app_manifest_id_valid(a.id));
   CHECK(app_manifest_script_entry("/s/caf\xc3\xa9.lua", &a)); CHECK_STR(a.id, "script.caf__");
   CHECK(app_manifest_id_valid(a.id));
-  // a trailing dot in the name becomes '_'; the cut can end on a dot too
+  // a trailing dot in the name becomes '_'
   CHECK(app_manifest_script_entry("/s/a..lua", &a)); CHECK_STR(a.id, "script.a_");
   CHECK(app_manifest_id_valid(a.id));
   // a folder that does not fit path[128] is refused

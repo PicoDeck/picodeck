@@ -44,6 +44,11 @@ bool app_manifest_clock_valid(uint32_t khz);
 // name <dir>, version "?".
 void app_manifest_defaults(const char *dir_name, app_entry_t *app);
 
+// The reasons the launcher gives for refusing an app by its id (run_app_entry),
+// and file_open_request for an app folder, so that both say the same.
+#define APP_ID_INVALID_REASON "invalid app id in app.json"
+#define APP_ID_RESERVED_REASON "the id prefix script. is reserved for Run script"
+
 // The entry Run script runs for the loose file `script_path` (canonical,
 // absolute): id "script.<name>" (<name> is the file name without ".lua",
 // sanitised as a default id is, folded, cut to 72 characters, a trailing '.'

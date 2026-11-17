@@ -7,7 +7,7 @@ import pytest
 
 from helpers import stage_lua_app
 from test_open_files import (CALLER_RETURNED, OPEN, _at_list, _caller, _file,
-                             _handler, _nodes, _os, _run)
+                             _handler, _nodes, _os, _run, _store, node)
 from test_menu_key_hold import hold_shim  # noqa: F401 (a fixture)
 
 pytestmark = [pytest.mark.timeout(120),
@@ -127,6 +127,7 @@ def test_sandboxed_caller_cannot_run_a_script(sim_factory, test_sd_card):
                            "caller open false running a script needs root-filesystem",
                            "caller end"]
     assert _os(sim, "[OPEN] .lua -> ") == []
+    assert _os(sim, "[OPEN] toast: ") == []
 
 
 def test_sandboxed_caller_gets_the_editor_not_run_script(sim_factory, test_sd_card):
@@ -165,3 +166,28 @@ def test_script_id_prefix_is_reserved(sim_factory, test_sd_card):
 def node_open_aa():
     from test_open_files import node
     return node("caller", start=OPEN("caller", "/files/x.aa"))
+
+
+def test_sandboxed_list_is_unticked_and_keeps_the_hidden_default(sim_factory, test_sd_card):
+    sd = test_sd_card
+    _file(sd, "data/com.test.caller/x.lua", 'picocalc.sys.log("NODE script ran")')
+    _caller(sd, OPEN("caller", "/data/com.test.caller/x.lua"), requirements=())
+    stage_lua_app(sd, "fm", node("fm", start=OPEN("fm", "/data/com.test.caller/x.lua")),
+                  requirements=["root-filesystem"])
+    _handler(sd, "ed1", ["lua"])
+    _handler(sd, "ed2", ["lua"])
+    sim = sim_factory(sd)
+    sim.launch_app("caller")
+    # Run script is the full list's default, hidden from this caller: the
+    # list it sees starts unticked, so confirming leaves the default alone.
+    assert _at_list(sim) == ("[OPEN] list .lua always=0: ed1 (from the store) | "
+                             "ed2 (from the store)")
+    sim.keypress_sequence(["enter"])
+    sim.wait_for_exit(timeout=30)
+    assert _os(sim, "[OPEN] .lua -> ") == ["[OPEN] .lua -> com.test.ed1"]
+    assert _store(sd)["lua"]["default"] == ""
+    # The root caller still gets Run script.
+    sim2 = sim_factory(sd)
+    sim2.launch_app("fm")
+    sim2.wait_for_exit(timeout=30)
+    assert "[OPEN] .lua -> builtin:run-script" in _os(sim2, "[OPEN] .lua -> ")
