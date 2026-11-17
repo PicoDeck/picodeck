@@ -407,6 +407,37 @@ static void test_real_manifests(void) {
   }
 }
 
+static void test_script_entry(void) {
+  app_entry_t a;
+  CHECK(app_manifest_script_entry("/scripts/My Dice.lua", &a));
+  CHECK_STR(a.id, "script.my_dice"); CHECK_STR(a.name, "My Dice"); CHECK_STR(a.path, "/scripts");
+  CHECK_STR(a.main_file, "My Dice.lua"); CHECK(a.is_script); CHECK_STR(a.requirements, ""); CHECK_STR(a.opens, "");
+  CHECK(a.type == APP_TYPE_LUA);
+  CHECK(app_manifest_id_valid(a.id));
+  CHECK(app_manifest_script_entry("/top.lua", &a)); CHECK_STR(a.path, "/"); CHECK_STR(a.id, "script.top");
+  CHECK(!app_manifest_script_entry("/scripts/notes.txt", &a));
+  CHECK(!app_manifest_script_entry("/scripts/.lua", &a));
+  CHECK(!app_manifest_script_entry("top.lua", &a));
+  // a 100-character name: the id is cut to 79 characters and valid
+  char p[160], n[101];
+  memset(n, 'A', 100); n[100] = 0;
+  snprintf(p, sizeof p, "/s/%s.lua", n);
+  CHECK(!app_manifest_script_entry(p, &a));  // past main_file (63 characters)
+  memset(n, 'A', 59); n[59] = 0;             // 59 + ".lua" = 63: fits
+  snprintf(p, sizeof p, "/s/%s.lua", n);
+  CHECK(app_manifest_script_entry(p, &a));
+  CHECK(app_manifest_id_valid(a.id));
+  CHECK_EQ_U32(strlen(a.id), 7 + 59);
+  // a trailing dot in the name becomes '_'; the cut can end on a dot too
+  CHECK(app_manifest_script_entry("/s/a..lua", &a)); CHECK_STR(a.id, "script.a_");
+  CHECK(app_manifest_id_valid(a.id));
+  // a folder that does not fit path[128] is refused
+  char deep[200];
+  memset(deep, 'd', sizeof deep); deep[0] = '/'; deep[150] = 0;
+  strcat(deep, "/x.lua");
+  CHECK(!app_manifest_script_entry(deep, &a));
+}
+
 int main(void) {
   test_full_manifest();
   test_defaults();
@@ -427,5 +458,6 @@ int main(void) {
   test_opens_caps_at_16();
   test_opens_missing_or_malformed();
   test_real_manifests();
+  test_script_entry();
   return check_report("test_app_manifest");
 }

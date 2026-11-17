@@ -1,6 +1,7 @@
 #include "file_open.h"
 
 #include "app_identity.h"
+#include "app_manifest.h"
 #include "app_stack.h"
 #include "file_types.h"
 #include "launcher.h"
@@ -155,12 +156,35 @@ file_open_status_t file_open_request(const char *path, unsigned flags, char *why
   }
 
   const char *id = h[use].id;
-  const char *dir = launcher_app_path(id);
   open_hop_t hop;
   memset(&hop, 0, sizeof(hop));
-  hop.kind = OPEN_HOP_APP;
-  bool ok = dir && snprintf(hop.path, sizeof(hop.path), "%s", dir) < (int)sizeof(hop.path);
-  snprintf(hop.file, sizeof(hop.file), "%s", canon);
+  bool ok;
+  if (strcmp(id, FT_RUN_SCRIPT_ID) == 0) {
+    // The script runs as an app of its own: id script.<name>. An installed
+    // app with that id would share its /data folder: refused.
+    char sid[80];
+    if (!app_manifest_script_id(canon, sid)) {
+      ft_store_free(store);
+      return fail(FILE_OPEN_BAD_PATH, why, why_len, "bad path");
+    }
+    if (launcher_app_path(sid)) {
+      ft_store_free(store);
+      char reason[128];
+      snprintf(reason, sizeof(reason), "an installed app already has the id %s", sid);
+      char msg[160];
+      snprintf(msg, sizeof(msg), "Can't run it: %s", reason);
+      toast_push(msg, TOAST_STYLE_INFO);
+      open_log("[OPEN] toast: %s", msg);
+      return fail(FILE_OPEN_ID_CLASH, why, why_len, reason);
+    }
+    hop.kind = OPEN_HOP_SCRIPT;
+    ok = snprintf(hop.path, sizeof(hop.path), "%s", canon) < (int)sizeof(hop.path);
+  } else {
+    const char *dir = launcher_app_path(id);
+    hop.kind = OPEN_HOP_APP;
+    ok = dir && snprintf(hop.path, sizeof(hop.path), "%s", dir) < (int)sizeof(hop.path);
+    snprintf(hop.file, sizeof(hop.file), "%s", canon);
+  }
   if (!ok) {
     ft_store_free(store);
     char reason[48];

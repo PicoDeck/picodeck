@@ -35,7 +35,8 @@ void idle_dim_menu_open(bool open);
 bool idle_dim_note_activity(void);
 
 // When activity was last noted (to_ms_since_boot): input in a kbd_poll (a
-// key, a char, a pad button or stick), a launch, an app's resetIdleTimer,
+// key, a pad button, and on the device a stick; an injected char never moves
+// it, nor does a stick in the simulator), a launch, an app's resetIdleTimer,
 // video playback. The open session's loop guard reads it (launcher.c).
 uint32_t idle_dim_last_activity_ms(void);
 

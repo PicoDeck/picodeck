@@ -47,7 +47,9 @@ const char *launcher_app_path(const char *id);
 // Get the name of the currently running app (NULL if no app running)
 const char* launcher_get_running_app_name(void);
 
-// Did input (a key, a char, a pad button or stick: idle dim's activity) come
+// Did input (a key or a pad button, and on the device a stick: idle dim's
+// activity; an injected char, inject_char or a one-character keypress, never
+// counts, nor does a stick in the simulator) come
 // after the running app started? False when none is running. An app's own
 // sys.resetIdleTimer and video playback count too. The open session's guard
 // against apps that keep opening each other uses it.

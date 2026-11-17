@@ -155,7 +155,7 @@ static int l_sys_open(lua_State *L) {
       flags |= FILE_OPEN_ASK;
     lua_pop(L, 1);
   }
-  char why[96];
+  char why[128];
   file_open_status_t st;
   if (strlen(path) != len) {  // an embedded NUL: never cut short into another path
     snprintf(why, sizeof(why), "bad path");

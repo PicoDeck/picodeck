@@ -44,6 +44,17 @@ bool app_manifest_clock_valid(uint32_t khz);
 // name <dir>, version "?".
 void app_manifest_defaults(const char *dir_name, app_entry_t *app);
 
+// The entry Run script runs for the loose file `script_path` (canonical,
+// absolute): id "script.<name>" (<name> is the file name without ".lua",
+// sanitised as a default id is, folded, cut to 72 characters, a trailing '.'
+// becoming '_'), name <name>, path the folder ("/" for the root), main_file
+// the file name, is_script, type Lua, no requirements, no opens. False when
+// the path has no ".lua" file name, or when the folder does not fit path or
+// the file name does not fit main_file (63 characters).
+bool app_manifest_script_entry(const char *script_path, app_entry_t *app);
+// Only the id (and the same refusals), for a caller with no room for an entry.
+bool app_manifest_script_id(const char *script_path, char id[80]);
+
 // An app id safe to use as a path component (/data/<id>/...):
 // non-empty, shorter than app_entry_t.id, only [A-Za-z0-9._-], and neither
 // "." nor containing "..", and not ending in "." (FatFS strips it).

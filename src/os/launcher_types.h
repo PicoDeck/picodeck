@@ -31,5 +31,7 @@ typedef struct {
     uint32_t system_clock_khz;     // Optional overclock (0 = use system default)
     uint32_t min_psram_kb;         // Optional: largest contiguous PSRAM block the
                                    // app needs to start (0 = no check)
+    char main_file[64];            // the Lua file to run in `path`; "" means main.lua
+    bool is_script;                // a loose .lua file run by Run script
     void *icon;                    // pc_image_t*, loaded from icon.png/bmp, NULL if absent
 } app_entry_t;

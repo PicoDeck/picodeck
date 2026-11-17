@@ -41,7 +41,7 @@ typedef struct {
     char opened_file[OPEN_PATH_MAX];  // canonical file the app was launched with, "" for none
     char grant_dir[OPEN_PATH_MAX];    // its parent ("/" for a root file), "" for none
     bool returned;           // launched back to (APP_RETURNED)
-    bool dir_flat;           // app dir readable one level deep only (always false until Task 8)
+    bool dir_flat;           // app dir readable one level deep only (a Run script script)
     int n_open_files;                    // app_files_* (below)
     void *open_files[APP_FILES_MAX];     // sdcard_fopen handles
     app_res_t *res;                      // app_res_* (below), umm_malloc'd

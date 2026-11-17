@@ -67,6 +67,7 @@ bool app_identity_begin(const app_entry_t *app) {
     copy_trunc(me->requirements, sizeof(me->requirements), app->requirements);
     me->is_native = (app->type == APP_TYPE_NATIVE);
     me->root_fs = app->has_root_filesystem;
+    me->dir_flat = app->is_script;
     me->http = app->has_http;
     me->audio = app->has_audio;
     if (s_next) {

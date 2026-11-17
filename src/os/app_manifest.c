@@ -3,6 +3,7 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
+#include <strings.h>
 
 // All scanning is bounded by [p, end); end is json + len or the first NUL.
 
@@ -351,6 +352,70 @@ void app_manifest_defaults(const char *dir_name, app_entry_t *app) {
     app->has_audio = false;
     app->system_clock_khz = 0;
     app->min_psram_kb = 0;
+}
+
+// The checks and the id of app_manifest_script_entry, with no entry: the
+// name's length in *name_len and the file name's start in *file.
+static bool script_parse(const char *script_path, char id[80], const char **file,
+                         size_t *name_len, size_t *dir_len) {
+    if (!script_path || script_path[0] != '/')
+        return false;
+    const char *slash = strrchr(script_path, '/');
+    const char *f = slash + 1;
+    size_t flen = strlen(f);
+    if (flen <= 4 || strcasecmp(f + flen - 4, ".lua") != 0)
+        return false;
+    size_t nlen = flen - 4;
+    size_t dlen = (size_t)(slash - script_path);  // 0 for the root
+    if (flen >= sizeof(((app_entry_t *)0)->main_file) ||
+        (dlen ? dlen : 1) >= sizeof(((app_entry_t *)0)->path) ||
+        nlen >= sizeof(((app_entry_t *)0)->name))
+        return false;
+    // "script." then the name, each byte outside [A-Za-z0-9._-] (and a dot
+    // after a dot, or the first character's) replaced by '_', at most 72
+    // characters of it.
+    memcpy(id, "script.", 7);
+    size_t n = nlen < 72 ? nlen : 72;
+    for (size_t i = 0; i < n; i++) {
+        char c = f[i];
+        if (!id_char_ok(c) || (c == '.' && id[7 + i - 1] == '.'))
+            c = '_';
+        id[7 + i] = c;
+    }
+    if (n && id[7 + n - 1] == '.')
+        id[7 + n - 1] = '_';
+    id[7 + n] = '\0';
+    fold_lower(id);
+    *file = f;
+    *name_len = nlen;
+    *dir_len = dlen;
+    return true;
+}
+
+bool app_manifest_script_id(const char *script_path, char id[80]) {
+    const char *f;
+    size_t nlen, dlen;
+    return script_parse(script_path, id, &f, &nlen, &dlen);
+}
+
+bool app_manifest_script_entry(const char *script_path, app_entry_t *app) {
+    char id[80];
+    const char *file;
+    size_t nlen, dlen;
+    if (!app || !script_parse(script_path, id, &file, &nlen, &dlen))
+        return false;
+    memset(app, 0, sizeof(*app));
+    memcpy(app->id, id, sizeof(id));
+    if (dlen)
+        memcpy(app->path, script_path, dlen);
+    else
+        app->path[0] = '/';
+    memcpy(app->main_file, file, strlen(file) + 1);
+    memcpy(app->name, file, nlen);
+    app->is_script = true;
+    app->type = APP_TYPE_LUA;
+    copy_str(app->version, sizeof(app->version), "1.0");
+    return true;
 }
 
 bool app_manifest_id_valid(const char *id) {

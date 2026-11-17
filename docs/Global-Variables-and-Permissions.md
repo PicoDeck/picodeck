@@ -15,6 +15,8 @@ These variables are automatically set when your app is launched:
 | `APP_FILE` | string or nil | The absolute path of the file the app was opened with, or `nil` when it was launched plainly (see [Opened files](#opened-files)) |
 | `APP_RETURNED` | boolean | `true` when the app was started again after an app it opened a file in ended (see [Opening Files](Opening-Files.md#returning)), else `false` |
 
+A loose `.lua` file run by [Run script](Opening-Files.md#lua-files-run-script) has `APP_ID` `script.<name>` (the file name without `.lua`, sanitised to the id rules and folded), `APP_DIR` its folder and `APP_FILE` `nil`. It may read only the files directly in that folder (not subfolders), read and write `/data/script.<name>`, and read `/system/lib`; it declares no requirements.
+
 These globals are **copies for your convenience**. The OS enforces the sandbox
 and the per-app stores from its own record of the running app, so changing
 them grants nothing.

@@ -1047,6 +1047,14 @@ static int listed_index(const char *path) {
 // last '/', in place, so no copy on this stack). NULL when it is no longer an
 // app (removed meanwhile).
 static app_entry_t *session_load(open_hop_t *hop) {
+  if (hop->kind == OPEN_HOP_SCRIPT) {
+    // The file itself: it must still be there (and a file), then its entry.
+    sdcard_stat_t st;
+    if (!s_apps || !sdcard_stat(hop->path, &st) || st.is_dir)
+      return NULL;
+    app_entry_t *app = &s_apps[SESSION_SLOT];
+    return app_manifest_script_entry(hop->path, app) ? app : NULL;
+  }
   char *slash = strrchr(hop->path, '/');
   if (!s_apps || !slash || slash == hop->path || !slash[1])
     return NULL;
@@ -1145,7 +1153,7 @@ static bool run_session(app_entry_t *first, int idx, const char *file) {
     else
       SESSION_LOG("Opening %s with %s", cur->path, cur->file);
     app_identity_set_next_launch(cur->file, returning);
-    run_app_entry(app, listed_index(app->path));
+    run_app_entry(app, app->is_script ? -1 : listed_index(app->path));
   }
   return ok;
 }
@@ -1650,9 +1658,9 @@ bool launcher_launch_by_name(const char *name) {
 
 int launcher_handlers(ft_handler_t *out, int max) {
   int n = 0;
-  if (!s_apps || !out)
+  if (!out)
     return 0;
-  for (int i = 0; i < s_app_count && n < max; i++) {
+  for (int i = 0; s_apps && i < s_app_count && n < max; i++) {
     const app_entry_t *a = &s_apps[i];
     // An app the launcher would refuse to start opens nothing.
     if (!a->opens[0] || !app_manifest_id_valid(a->id))
@@ -1660,6 +1668,13 @@ int launcher_handlers(ft_handler_t *out, int max) {
     out[n].id = a->id;
     out[n].name = a->name;
     out[n].opens = a->opens;
+    n++;
+  }
+  // Run script, the firmware's own handler for loose .lua files, comes last.
+  if (n < max) {
+    out[n].id = FT_RUN_SCRIPT_ID;
+    out[n].name = FT_RUN_SCRIPT_NAME;
+    out[n].opens = "lua";
     n++;
   }
   return n;

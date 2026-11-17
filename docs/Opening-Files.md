@@ -95,6 +95,16 @@ An app opened with a file gets `APP_FILE` (the file's canonical absolute path) a
 
 On top of its own permissions, an app opened with a file may read the file's folder (the files in it, not subfolders) and write the file itself; an app with `root-filesystem` already has more. The grant is for that launch only. Details: [Opened files](Global-Variables-and-Permissions.md#opened-files).
 
+## Lua files: Run script
+
+A loose `.lua` file opens with the firmware's own **Run script** handler. It is listed in "Open with…" like an app and is the default for `lua` unless you pick another. It runs the script as a small app of its own:
+
+- **Files.** The script may read the files in its own folder (not subfolders, so `require` finds only siblings: `require("util")` works, `require("lib.deep")` does not), read and write its data folder `/data/script.<name>`, and read `/system/lib`. Nothing else on the card. `APP_DIR` is the script's folder, `APP_ID` is `script.<name>` and `APP_FILE` is `nil`.
+- **Requirements.** None. A script that needs more (the whole card, audio, sysconfig) gets an `app.json` and becomes an app folder.
+- **Network.** A script is like any app without `http`: WiFi isn't switched on for it, but it can use `picocalc.network.http`, `picocalc.tcp` and `picocalc.wifi` if WiFi is already connected.
+- **Identity.** `<name>` is the file name without `.lua`, with every character outside letters, digits, `.`, `_` and `-` turned into `_`, in lower case. The file name is at most 63 characters. Two scripts with the same name in different folders share one data folder `/data/script.<name>`. If an installed app already has the id `script.<name>`, `sys.open` refuses (`false, "an installed app already has the id script.<name>"`).
+- **Saved LLM Chat programs** open this way from the File Manager, but a program that uses its `programs/<name>.data/` folder won't find it there.
+
 ## The caller check
 
 `sys.open` refuses a path the asking app could not read itself (`false, "permission denied"`), before it looks at the file at all, so a refused app learns nothing about it. A sandboxed app can only hand over files in its own folders (or those it was itself given), so it cannot use another app to read `/data/<another app>/`. An app with `root-filesystem`, such as the File Manager, can open anything.
