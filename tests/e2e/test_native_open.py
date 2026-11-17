@@ -71,6 +71,28 @@ def test_native_open_hands_over_and_returns(sim_factory, test_sd_card):
     assert SimTarget(sim).status()["app"] == "launcher"
 
 
+def test_returning_after_open_leaves_no_stale_exit_request(sim_factory, test_sd_card):
+    """The documented use: `if (openFile(...) == 0) return;` never reads
+    shouldExit(). The next apps (the handler, then the caller again) must not
+    inherit the exit request: the handler polls and ends on its own. (The
+    simulator clears its flag per app anyway; on the device the runner,
+    native_loader.c, does: the device run is Task 12's.)"""
+    sd = test_sd_card
+    _file(sd, "files/x.aa")
+    _stage(sd, "opener_ret")
+    _stage(sd, "pollhandler", opens=["aa"])
+    sim = sim_factory(sd)
+    sim.launch_app("opener_ret")
+    sim.wait_for_exit(timeout=30)
+    assert _nopen(sim) == [
+        "opener_ret start file=- returned=0",
+        "opener_ret open 0",
+        "pollhandler start file=/files/x.aa returned=0",
+        "pollhandler end",
+        "opener_ret start file=- returned=1",
+    ]
+
+
 def test_native_open_failure_changes_nothing(sim_factory, test_sd_card):
     """A refused open returns its PCOPEN_ERR_* (NOT_FOUND, -3) and the app goes
     on: no exit request."""

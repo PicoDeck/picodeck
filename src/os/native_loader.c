@@ -63,6 +63,7 @@
 #define C_BG COLOR_BLACK
 
 extern PicoCalcAPI g_api;
+volatile bool g_native_exit = false;
 
 // Name of the app currently being loaded, for error records.
 static const char *s_loading_app_name = NULL;
@@ -826,8 +827,10 @@ static bool native_run_app(const app_entry_t *app) {
   // runs the entry point on the PSP.
   native_launch_t launch = {entry_fn, &napi->api, app->path, app->id,
                             app->name};
+  g_native_exit = false;  // a stale request is not this app's
   app_stack_run(stack_buf, stack_size, APP_STACK_NATIVE, native_launch_thunk,
                 &launch);
+  g_native_exit = false;  // nor the next one's (an openFile the app never read)
 
   ok = true;
   printf("[NATIVE] Stack high-water: %lu of %lu bytes\n",

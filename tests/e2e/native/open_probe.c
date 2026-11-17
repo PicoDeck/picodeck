@@ -6,6 +6,10 @@
 //   opener_aa    open /files/x.aa, then wait to be asked to exit
 //   opener_lua   open /files/s.lua (Run script: a native caller counts as
 //                having root-filesystem), then wait
+//   opener_ret   open /files/x.aa and return from picodeck_main at once, never
+//                reading shouldExit() (the documented use)
+//   pollhandler  log start, poll 20 times, log `end` (or `exit-seen` if
+//                shouldExit() came true: a stale exit request)
 //   opener_bad   open /files/missing.aa: logs the status, goes on, returns
 //   handler      (anything else) log and return
 //   slow         log, busy-wait ~1 s without polling, return
@@ -51,7 +55,19 @@ void picodeck_main(const PicoCalcAPI *api, const char *app_dir,
         open_and_wait(api, app_name, "/files/s.lua");
     else if (is(app_name, "opener_bad"))
         open_and_wait(api, app_name, "/files/missing.aa");
-    else if (is(app_name, "slow")) {
+    else if (is(app_name, "opener_ret")) {
+        int st = api->sys->openFile("/files/x.aa", 0);
+        api->sys->log("NOPEN %s open %d", app_name, st);
+    } else if (is(app_name, "pollhandler")) {
+        for (int i = 0; i < 20; i++) {
+            api->sys->poll();
+            if (api->sys->shouldExit()) {
+                api->sys->log("NOPEN %s exit-seen", app_name);
+                return;
+            }
+        }
+        api->sys->log("NOPEN %s end", app_name);
+    } else if (is(app_name, "slow")) {
         uint32_t t0 = api->sys->getTimeMs();
         while (api->sys->getTimeMs() - t0 < 1000) {}
     }

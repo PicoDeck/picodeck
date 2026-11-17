@@ -520,6 +520,7 @@ void __attribute__((naked)) isr_hardfault(void) {
 #include "hardware.h"
 #include "os/app_identity.h"
 #include "os/file_open.h"
+#include "os/native_loader.h"
 #include "os/appconfig.h"
 #include "os/card_files.h"
 #include "os/config.h"
@@ -702,9 +703,10 @@ static void sys_log(const char *fmt, ...) {
   printf("\n");
 }
 
-// Native-app exit flag: set by the system menu "Exit App" action,
-// consumed by sys_shouldExit() which the app checks each frame.
-static volatile bool s_native_exit = false;
+// Native-app exit flag (g_native_exit, native_loader.c): set by the system menu
+// "Exit App" action and by an accepted openFile, consumed by sys_shouldExit()
+// which the app checks each frame; the runner clears it at every app's start and end.
+#define s_native_exit g_native_exit
 
 // Core 0 liveness heartbeat, stamped by sys_poll().  Core 1 keeps the
 // watchdog fed while this is fresh (< 60s), so apps doing long CPU-bound

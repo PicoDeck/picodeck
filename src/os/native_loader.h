@@ -1,4 +1,5 @@
 #pragma once
+#include <stdbool.h>
 #include "app_runner.h"
 
 // Native (PIE ELF) app runner — handles APP_TYPE_NATIVE entries.
@@ -46,3 +47,10 @@ void native_file_drop(void *f);
 // Free everything the running app still holds (files included); logs a
 // summary naming the app.  Called by the loader after the app returns.
 void native_res_release_all(const char *app_name);
+
+// The firmware's native-app exit request (src/main.c: the system menu's Exit
+// App, a dev `exit`, an accepted sys->openFile; read and cleared by
+// sys->shouldExit()). The runner clears it before an app starts and after it
+// returns, so a request the app never read (it returned right after openFile)
+// is not seen by the next app.
+extern volatile bool g_native_exit;
