@@ -174,10 +174,6 @@ static void ow_draw(const open_with_view_t *v, int sel, int scroll) {
           COLOR_GRAY, OW_C_TITLE_BG, OW_CELLS);
 }
 
-static bool s_menu_key;  // the last list ended on the menu key
-
-bool open_with_menu_key(void) { return s_menu_key; }
-
 static int open_with_loop(open_with_view_t *v) {
   int n = v->n_rows;
   int visible = ow_visible(v);
@@ -216,7 +212,7 @@ static int open_with_loop(open_with_view_t *v) {
     // The menu key cancels, like Esc, and takes the latch so that it does
     // not open the system menu once the list has gone.
     if (kbd_consume_menu_press()) {
-      s_menu_key = true;
+      v->menu_key = true;
       return -1;
     }
 
@@ -255,7 +251,8 @@ static int open_with_loop(open_with_view_t *v) {
 }
 
 int open_with_run(open_with_view_t *v) {
-  s_menu_key = false;
+  if (v)
+    v->menu_key = false;
   if (!v || v->n_rows <= 0)
     return -1;
   // System UI: the built-in font and the whole screen, whatever the app set.

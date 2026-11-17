@@ -48,9 +48,6 @@ def _mark(sim):
     return sim.get_log_buffer(tail=1).get("next_seq", 0)
 
 
-# Run script opens .lua, so it is a type of its own, last.
-
-
 def _open_page(sim):
     sim.keypress("menu")
     time.sleep(0.4)
@@ -104,6 +101,30 @@ def test_esc_in_list_changes_nothing(staged):
     _keys(sim, ["esc"], delay=0.6)
     assert not [t for t in _defaults(sim, mark) if "->" in t]
     assert _store(sim) == before
+    # Back on the page: it still answers keys (By app tab).
+    mark = _mark(sim)
+    _keys(sim, ["right"], delay=0.5)
+    assert any(t.startswith("[DEFAULTS] apps: ") for t in _defaults(sim, mark))
+
+
+def test_long_app_name_is_cut(sim_factory, test_sd_card):
+    from pathlib import Path
+    sd = Path(test_sd_card)
+    name = "N" * 120
+    d = sd / "apps" / "longname"
+    d.mkdir(parents=True)
+    (d / "app.json").write_text(json.dumps({
+        "id": "com.test.longname", "name": name, "description": "x", "version": "1.0",
+        "author": "t", "requirements": [], "opens": ["aa"]}))
+    (d / "main.lua").write_text("")
+    sim = sim_factory(sd)
+    _open_page(sim)
+    mark = _mark(sim)
+    _keys(sim, ["right"], delay=0.5)
+    line = next(t for t in _defaults(sim, mark) if t.startswith("[DEFAULTS] apps: "))
+    assert "NNNN" in line and len(line) < 330
+    _keys(sim, ["left", "down"], delay=0.3)
+    assert sim.call("get_running_app") is not None
 
 
 def test_by_app_tab_is_a_view(staged):

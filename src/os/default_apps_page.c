@@ -87,6 +87,8 @@ static bool opens_has(const ft_handler_t *h, const char *ext) {
 // "<name>: ext, ext, ..." cut to `maxw` pixels.
 static void app_text(const ft_handler_t *h, char *out, size_t n, int maxw) {
   size_t k = (size_t)snprintf(out, n, "%s: ", app_name(h));
+  if (k >= n)  // a long name: snprintf returns the length it wanted
+    k = n - 1;
   for (const char *p = h->opens; p && *p && k + 2 < n; p++) {
     if (*p == ' ') {
       if (k + 3 < n && out[k - 1] != ' ') {
@@ -254,7 +256,7 @@ static bool da_choose(da_t *d) {
       .show_always = false,
   };
   int row = open_with_run(&v);
-  if (open_with_menu_key())
+  if (v.menu_key)
     return true;
   if (row < 0)
     return false;
