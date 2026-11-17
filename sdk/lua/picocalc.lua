@@ -42,7 +42,8 @@ APP_REQUIREMENTS = {}
 
 ---The canonical absolute path of the file the app was opened with
 ---(`picocalc.sys.open`, or the dev `launch-file`), or nil when it was launched
----plainly. The app may read the file's folder and write the file.
+---plainly. The app may read the file and its folder, and write the file only
+---when the app that opened it could write it (else it is read-only).
 ---@type string|nil
 APP_FILE = nil
 
