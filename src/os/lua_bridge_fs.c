@@ -18,8 +18,8 @@
 //   /data/<id>/    — read + write (their own data directory)
 //   /system/lib/   — read-only (shared libraries)
 // and, for an app launched with a file (APP_FILE):
-//   the file's folder and its direct children — read-only (a subfolder's
-//     name is listed, what is inside it is refused)
+//   the file's folder and its direct children — read-only (fs.listDir of a
+//     subfolder returns the names in it; its files cannot be read)
 //   the file itself — read + write
 // Relative paths and any path containing ".." are always rejected.
 //

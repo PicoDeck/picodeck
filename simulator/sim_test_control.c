@@ -252,7 +252,11 @@ static bool s_rescan_requested = false;
 // Last app.exited params, kept for get_last_outcome (guarded by the mutex).
 static char *s_last_outcome = NULL;
 
-uint32_t sim_launch_request(const char *name, const char *file, bool *replaced) {
+uint32_t sim_launch_request(const char *name, bool *replaced) {
+  return sim_launch_request_file(name, NULL, replaced);
+}
+
+uint32_t sim_launch_request_file(const char *name, const char *file, bool *replaced) {
   char *copy = strdup(name);
   char *fcopy = (file && file[0]) ? strdup(file) : NULL;
   pthread_mutex_lock(&s_launch_mutex);

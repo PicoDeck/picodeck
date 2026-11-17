@@ -93,7 +93,7 @@ An app launched with a file (`APP_FILE` is set) gets, on top of the above:
 - **Read**: the file's folder and its direct children. Files inside a subfolder are refused.
 - **Read and write**: the file itself, and nothing else in its folder.
 
-Ruling: a subfolder of the opened file's folder can be listed (its name appears in `fs.listDir`) but its files cannot be read, because the check cannot tell a folder from a file. For a file at the card's root the folder is `/`.
+Ruling: `fs.listDir` of a subfolder of the opened file's folder returns the names in it, but its files cannot be read, because the check cannot tell a folder from a file. For a file at the card's root the folder is `/`.
 
 The grant is for that launch only; an app launched without a file gets exactly the default sandbox. The path is canonical (absolute, single `/`, no trailing `/`).
 

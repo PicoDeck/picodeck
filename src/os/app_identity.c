@@ -11,31 +11,38 @@
 
 static app_identity_t *s_identity = NULL;
 
-// The next launch's file and return flag (set_next_launch, taken by begin).
-// The path lives in one PSRAM block allocated on first use and kept for the
-// boot; the pointer is the only static.
-static char *s_next_file = NULL;       // OPEN_PATH_MAX bytes; "" for none
-static bool s_next_returned = false;
+// The next launch's file and return flag (set_next_launch, taken by begin),
+// in one PSRAM block allocated on first use and kept for the boot; the
+// pointer is the only static.  The path is canonicalised straight into the
+// block (no stack buffer: this runs on the 4 KB main stack).
+typedef struct {
+    char file[OPEN_PATH_MAX];   // "" for none
+    bool returned;
+} next_launch_t;
+static next_launch_t *s_next = NULL;
 
 void app_identity_set_next_launch(const char *opened_file, bool returned) {
-    s_next_returned = returned;
-    if (s_next_file)
-        s_next_file[0] = '\0';
-    if (!opened_file || !opened_file[0])
-        return;
-    char canon[OPEN_PATH_MAX];
-    if (!open_canon(opened_file, canon) || strcmp(canon, opened_file) != 0) {
-        printf("[IDENTITY] refused a non-canonical open file; launching without it\n");
-        return;
-    }
-    if (!s_next_file) {
-        s_next_file = (char *)umm_malloc(OPEN_PATH_MAX);
-        if (!s_next_file) {
-            printf("[IDENTITY] no memory for the open file; launching without it\n");
+    bool has_file = opened_file && opened_file[0];
+    if (!s_next) {
+        if (!has_file && !returned)
+            return;                      // nothing to record, nothing stale
+        s_next = (next_launch_t *)umm_malloc(sizeof(*s_next));
+        if (!s_next) {
+            printf("[IDENTITY] no memory for the next launch; launching without a file\n");
             return;
         }
+        s_next->file[0] = '\0';
     }
-    memcpy(s_next_file, canon, strlen(canon) + 1);
+    s_next->returned = returned;
+    s_next->file[0] = '\0';
+    if (!has_file)
+        return;
+    if (!open_canon(opened_file, s_next->file) ||
+        strcmp(s_next->file, opened_file) != 0) {
+        printf("[IDENTITY] refused a non-canonical open file; launching without it\n");
+        s_next->file[0] = '\0';
+        s_next->returned = false;        // never a return with a refused file
+    }
 }
 
 // Copy at most n-1 bytes (the display name is deliberately truncated).
@@ -62,25 +69,26 @@ bool app_identity_begin(const app_entry_t *app) {
     me->root_fs = app->has_root_filesystem;
     me->http = app->has_http;
     me->audio = app->has_audio;
-    me->returned = s_next_returned;
-    if (s_next_file && s_next_file[0]) {
-        memcpy(me->opened_file, s_next_file, OPEN_PATH_MAX);
-        // Its parent: "/" for a file at the root.  The path is canonical
-        // (absolute, no trailing '/'), so a '/' always exists.
-        char *slash = strrchr(me->opened_file, '/');
-        size_t plen = (size_t)(slash - me->opened_file);
-        if (plen == 0) {
-            me->grant_dir[0] = '/';
-            me->grant_dir[1] = '\0';
-        } else {
-            memcpy(me->grant_dir, me->opened_file, plen);
-            me->grant_dir[plen] = '\0';
+    if (s_next) {
+        me->returned = s_next->returned;
+        if (s_next->file[0]) {
+            copy_trunc(me->opened_file, sizeof(me->opened_file), s_next->file);
+            // Its parent: "/" for a file at the root.  The path is canonical
+            // (absolute, no trailing '/'), so a '/' always exists.
+            char *slash = strrchr(me->opened_file, '/');
+            size_t plen = slash ? (size_t)(slash - me->opened_file) : 0;
+            if (plen == 0) {
+                me->grant_dir[0] = '/';
+                me->grant_dir[1] = '\0';
+            } else {
+                memcpy(me->grant_dir, me->opened_file, plen);
+                me->grant_dir[plen] = '\0';
+            }
         }
+        // One launch only: never reaches the next.
+        s_next->returned = false;
+        s_next->file[0] = '\0';
     }
-    // One launch only: never reaches the next.
-    s_next_returned = false;
-    if (s_next_file)
-        s_next_file[0] = '\0';
     s_identity = me;
     return true;
 }

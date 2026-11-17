@@ -283,7 +283,7 @@ In the simulator, send the same words through the [`dev_command`](#driving-it-fr
 | `help` | Lists commands | yes | no |
 | `ver`, `status` | Build; app, uptime, WiFi, SD, battery | yes | no (`get_running_app`, `--build-info`) |
 | `launch <app>` | Starts an app by id, name or folder | yes | no (`launch_app`) |
-| `launch-file <app> <path>` | As `launch`, opening the app with the file at `<path>` (`APP_FILE`); `<app>` is one token. A bad path replies `launch-file: bad path` | yes | yes (queues the launch; `launch_app(file=)`) |
+| `launch-file <app> <path>` | As `launch`, opening the app with the file at `<path>` (`APP_FILE`); `<app>` is one token. A bad path replies `launch-file: bad path` at once (the running app is not exited) | yes | yes (queues the launch; `launch_app(file=)`) |
 | `exit` | Asks the running app to exit | yes | yes |
 | `list [all]` | Lists apps; `all` adds hidden ones | yes | yes (to the log) |
 | `keypress <key>`, `keydown`, `keyup` | Injects keys | yes | no (`inject_button`, `inject_char`) |

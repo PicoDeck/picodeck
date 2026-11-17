@@ -102,5 +102,17 @@ def test_launch_file_refuses_a_control_character(sim_factory, test_sd_card):
 def test_rpc_refuses_a_bad_file(sim_factory, test_sd_card):
     _stage(test_sd_card)
     sim = sim_factory(test_sd_card)
-    with pytest.raises(Exception):
+    with pytest.raises(Exception, match="bad path"):
         sim.launch_app("grant", file="/music/../x")
+
+
+def test_a_refused_launch_leaves_no_file_for_the_next(sim_factory, test_sd_card):
+    _stage(test_sd_card)
+    sim = sim_factory(test_sd_card)
+    sim.launch_app("nosuch", file="/music/a/x.aa")
+    assert sim.wait_for_exit(timeout=20).get("found") is False
+    sim.clear_log()
+    sim.launch_app("grant")
+    sim.wait_for_exit(timeout=20)
+    g = _g(sim)
+    assert g["file"] == "nil" and g["read_y"] == "false" and g["write_x"] == "false"

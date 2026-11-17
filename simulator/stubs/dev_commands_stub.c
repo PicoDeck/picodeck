@@ -148,7 +148,7 @@ static void dc_run(void *arg) {
                      "Error: launch-file: bad path");
         } else {
             *sp = '\0';
-            uint32_t id = sim_launch_request(app, canon, NULL);
+            uint32_t id = sim_launch_request_file(app, canon, NULL);
             snprintf(job->reply, sizeof(job->reply),
                      "Launch queued: %s (launch %u)", app, id);
             job->ok = true;
@@ -160,7 +160,7 @@ static void dc_run(void *arg) {
     } else {
         snprintf(job->reply, sizeof(job->reply),
                  "Unknown command: %s (simulator supports ping, exit, unzip, "
-                 "rm, mv, list, pad, bt, audiostat)", job->cmd);
+                 "rm, mv, list, launch-file, pad, bt, audiostat)", job->cmd);
         job->ok = false;
     }
     printf("[DEV] %s\n", job->reply);

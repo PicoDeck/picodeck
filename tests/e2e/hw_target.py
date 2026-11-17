@@ -180,6 +180,9 @@ def parse_launch_reply(lines) -> tuple:
     for line in lines:
         if "[DEV] Launching app" in line:
             return "launched", line.strip()
+        if ("[DEV] Error: launch-file: bad path" in line
+                or "[DEV] Error: usage: launch-file" in line):
+            return "bad_file", line.strip()
         if ("[DEV] Error: app '" in line or "[DEV] Error: no app name" in line
                 or "[DEV] Error: app name too long" in line):
             return "not_found", line.strip()
@@ -619,7 +622,8 @@ class HwTarget(Target):
     def launch_app(self, name: str, file: Optional[str] = None) -> dict:
         """Launch /apps/<name> (dir, id or display name) from the launcher.
         Any running app is exited first so the outcome is this launch's.
-        file: open the app with that file (`launch-file <app> <path>`)."""
+        file: open the app with that file (`launch-file <app> <path>`); "" or
+        None means no file."""
         self.ensure_launcher()
         errlog0 = self._read_optional("/system/error.log")
         st0 = self.status()
@@ -628,9 +632,11 @@ class HwTarget(Target):
         # launcher lists those first) must not run in its place.
         hidden = name in self._hidden
         target = f"{'.test/' if hidden else ''}{name}"
-        lines = self.command(f"launch-file {target} {file}" if file is not None
+        lines = self.command(f"launch-file {target} {file}" if file
                              else f"launch {target}", timeout=10.0)
         kind, line = parse_launch_reply(lines)
+        if kind == "bad_file":
+            raise HwTargetError(f"launch {name} with file {file!r}: {line}")
         if hidden and kind == "launched" and "from /apps/.test:" not in line:
             raise HwTargetError(
                 f"launch {name}: staged in /apps/.test, but the device "

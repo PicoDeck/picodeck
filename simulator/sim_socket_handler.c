@@ -458,7 +458,7 @@ static char *h_launch_app(const char *params) {
     }
     const char *running = launcher_get_running_app_name();
     bool busy = running && running[0];
-    uint32_t launch_id = sim_launch_request(name, file[0] ? file : NULL, NULL);
+    uint32_t launch_id = sim_launch_request_file(name, file[0] ? file : NULL, NULL);
     char buf[128];
     snprintf(buf, sizeof(buf),
              "{\"jsonrpc\":\"2.0\",\"result\":{\"queued\":true,\"busy\":%s,"

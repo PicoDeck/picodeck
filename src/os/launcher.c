@@ -1171,23 +1171,17 @@ void launcher_run(void) {
       const char *arg = dev_commands_get_pending_launch();
       bool too_long = strlen(arg) > LAUNCH_ARG_MAX;
       snprintf(name, sizeof(name), "%s", arg);
-      // `launch-file <app> <path>`: the path is canonicalised here (and again
-      // by set_next_launch); a path that does not canonicalise is refused
-      // before anything runs.
-      char file[OPEN_PATH_MAX] = "";
-      bool bad_path = false;
-      const char *raw = dev_commands_get_pending_launch_file();
-      if (raw)
-        bad_path = !open_canon(raw, file);
+      // `launch-file <app> <path>`: already canonical (dev_command_run); it
+      // points into the command buffer, which nothing rewrites before
+      // launcher_launch_by_name_file copies it (set_next_launch, first thing).
+      const char *file = dev_commands_get_pending_launch_file();
       dev_commands_clear_pending_launch();
       dev_commands_clear_exit();
-      if (bad_path) {
-        printf("[DEV] Error: launch-file: bad path\n");
-      } else if (too_long) {
+      if (too_long) {
         // Cut short it could name a different app: say so instead.
         printf("[DEV] Error: app name too long (%d characters at most): "
                "'%s...' not launched\n", LAUNCH_ARG_MAX, name);
-      } else if (launcher_launch_by_name_file(name, file[0] ? file : NULL)) {
+      } else if (launcher_launch_by_name_file(name, file)) {
         kbd_clear_state();
         if (APPS_CHANGED_SINCE_SCAN()) {
           scan_apps();

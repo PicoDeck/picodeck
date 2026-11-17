@@ -671,7 +671,7 @@ class PicodeckSimulator:
         miss. Use wait_for_exit() for the outcome.
 
         file: open the app with this file (APP_FILE; the app may read its
-        folder and write the file). A path that does not canonicalise is an
+        folder and write the file; "" or None: no file). A path that does not canonicalise is an
         error reply.
         """
         if hidden is None and "/" not in name and self.sd_card_path:
@@ -682,7 +682,7 @@ class PicodeckSimulator:
         with self._notif_cond:
             self._launch_rx = self._rx_counter
         params = {"name": name}
-        if file is not None:
+        if file:
             params["file"] = file
         result = self.call("launch_app", params)
         self._launch_id = result.get("launch_id", 0)

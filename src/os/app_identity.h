@@ -55,7 +55,7 @@ typedef struct {
 // nothing.  Defence in depth: the path is canonicalised again here and
 // installed only if it comes back unchanged (otherwise a log line and no
 // file), so only canonical paths ever reach grant_dir / grant_file.  It is
-// kept in a PSRAM block allocated on first use (no SRAM); if that fails the
+// kept (with the flag) in a PSRAM block allocated on first use (no SRAM); if that fails the
 // next launch gets no file (fails closed).
 void app_identity_set_next_launch(const char *opened_file, bool returned);
 
