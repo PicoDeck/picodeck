@@ -354,6 +354,7 @@ add_executable(picodeck
     src/os/small_alloc.c
     src/os/core1_alloc.c
     src/os/system_menu.c
+    src/os/default_apps_page.c
     src/os/idle_dim.c
     src/os/screenshot.c
     src/os/terminal.c

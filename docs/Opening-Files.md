@@ -72,6 +72,15 @@ The list shows the file name under its title and one row per app that opens the 
 
 With "Always use" ticked, the app you pick becomes the type's default.
 
+## Default apps
+
+Settings → Default apps shows and changes the choices above (they live in `/system/file-types.json`). It has two tabs, switched with Left/Right or Tab.
+
+- **By type** lists every file type an app opens, as `.ext`, what it is, and the app that opens it (`ask` when there are several apps and no default). Enter opens the "Open with…" list for the type (titled "Default for .ext"): the app you pick becomes the default, and the apps shown count as seen, so none is offered again as new. Del clears the default (back to the automatic choice).
+- **By app** lists each app with the types it opens (`Name: ext, ext, ...`). It is view only. Run script is listed too, with `lua`.
+
+Esc goes back; the system menu key closes the whole menu, including from the list. The page works inside a running app as well, with the same list. A choices file that cannot be read keeps the page shut ("Could not read the default apps"): the page never saves over it.
+
 ## Returning
 
 The firmware keeps a list of the apps to return to, 4 deep, in RAM only: after a reboot or a firmware crash you land in the launcher. An opened app can open further files; each step adds one entry, and when the list is full the oldest is dropped. If an app in the list has been removed meanwhile, the next one down is used, and the launcher is always at the bottom.

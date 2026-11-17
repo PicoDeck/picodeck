@@ -12,10 +12,12 @@
 #include "app_identity.h"
 #include "app_stack.h"
 #include "config.h"
+#include "default_apps_page.h"
 #include "gamepad.h"
 #include "gamepad_edit.h"
 #include "idle_dim.h"
 #include "launcher.h"
+#include "menu_style.h"
 #include "os.h"
 #include "os_overlay.h"
 #include "screenshot.h"
@@ -73,14 +75,8 @@ static bool s_wifi_auto_disconnect = true;
 // ──────────────────────────────────────────────────────────
 
 #define PANEL_W 200
-#define TITLE_H 16  // title bar height (px)
-#define ITEM_H 13   // per-item row height (px): 8px font + 5px padding
-#define FOOTER_H 12 // footer hint bar height (px)
-
-#define C_PANEL_BG RGB565(20, 28, 50)
-#define C_TITLE_BG RGB565(10, 14, 30)
-#define C_SEL_BG RGB565(40, 80, 160)
-#define C_BORDER RGB565(80, 100, 150)
+// TITLE_H, ITEM_H, FOOTER_H and the C_ colours: menu_style.h (the pages in
+// their own files draw in them too).
 
 // ── Flat item list types
 // ──────────────────────────────────────────────────────
@@ -109,6 +105,7 @@ typedef enum {
   ITEM_SHOW_FPS,
   ITEM_CONTROLS,
   ITEM_BLUETOOTH,
+  ITEM_DEFAULT_APPS,
 } item_type_t;
 
 typedef struct {
@@ -188,6 +185,7 @@ static int build_items(flat_item_t *items, menu_page_t page, bool has_exit,
     items[count++] = (flat_item_t){ITEM_CONTROLS, 0};
     if (bt_pad_available())
       items[count++] = (flat_item_t){ITEM_BLUETOOTH, 0};
+    items[count++] = (flat_item_t){ITEM_DEFAULT_APPS, 0};
     items[count++] = (flat_item_t){ITEM_TIMEZONE, 0};
     items[count++] = (flat_item_t){ITEM_WIFI_TOGGLE, 0};
     items[count++] = (flat_item_t){ITEM_WIFI_SETTINGS, 0};
@@ -401,6 +399,9 @@ static void draw_panel(const flat_item_t *items, int count, int sel, int px,
       snprintf(label, sizeof(label), "Bluetooth: %s",
                bt_pad_enabled() ? "On" : "Off");
       break;
+    case ITEM_DEFAULT_APPS:
+      snprintf(label, sizeof(label), "Default apps");
+      break;
     case ITEM_DEV_MODE:
       snprintf(label, sizeof(label), "Developer Mode: %s", s_dev_mode ? "On" : "Off");
       fg = s_dev_mode ? COLOR_GREEN : COLOR_GRAY;
@@ -452,7 +453,6 @@ static void draw_panel(const flat_item_t *items, int count, int sel, int px,
 #define CTL_HEAP_MIN (8u * 1024u)
 #define C_DIM COLOR_GRAY                // a binding inherited from All games
 #define C_DIM_SEL RGB565(200, 200, 200) // the same on the selection bar
-#define C_HEAD RGB565(130, 160, 220)    // the column heads
 
 // Notices and saves go to the serial log (and the simulator's, for tests).
 static void ctl_log(const char *text) {
@@ -463,6 +463,12 @@ static void ctl_log(const char *text) {
 // A short message in a red box over the menu's backdrop, for 1.5 s.
 static void ctl_alert(const char *text) {
   ctl_log(text);
+  system_menu_alert_box(text);
+}
+
+void system_menu_restore_bg(void) { bg_restore(); }
+
+void system_menu_alert_box(const char *text) {
   int w = display_text_width(text) + 20;
   int x = (FB_WIDTH - w) / 2, y = FB_HEIGHT / 2 - 12;
   bg_restore();
@@ -1366,6 +1372,12 @@ static bool menu_loop(lua_State *L, int context) {
       case ITEM_BLUETOOTH:
         if (bluetooth_page())
           running = false; // the menu key left Bluetooth: close the menu
+        need_bg_restore = true;
+        need_redraw = true;
+        break;
+      case ITEM_DEFAULT_APPS:
+        if (default_apps_run())
+          running = false; // the menu key left the page: close the menu
         need_bg_restore = true;
         need_redraw = true;
         break;

@@ -436,6 +436,7 @@ set(PICODECK_CORE_SOURCES
     ${PICODECK_ROOT}/src/os/small_alloc.c
     ${PICODECK_ROOT}/src/os/crashlog.c
     ${PICODECK_ROOT}/src/os/system_menu.c
+    ${PICODECK_ROOT}/src/os/default_apps_page.c
     ${PICODECK_ROOT}/src/os/idle_dim.c
     ${PICODECK_ROOT}/src/os/screenshot.c
     ${PICODECK_ROOT}/src/os/terminal.c

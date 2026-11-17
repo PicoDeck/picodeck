@@ -34,3 +34,8 @@ typedef struct {
 } open_with_view_t;
 
 int open_with_run(open_with_view_t *v);   // the chosen row; -1 for Esc, the menu key or a dev exit
+
+// True when the last open_with_run ended on the menu key (not Esc, not a dev
+// exit): a page that opened the list closes the whole menu then, as from its
+// own menu key. The key's latch was taken by the list.
+bool open_with_menu_key(void);
