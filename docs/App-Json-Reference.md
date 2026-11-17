@@ -31,6 +31,7 @@ An app with no `app.json` still runs: the launcher lists it under its folder nam
 | `description` | string | empty | yes | yes (the repo's description) | Launcher keeps 127 bytes, store 120 characters |
 | [`category`](#category) | string | `demos` | yes | yes | `games`, `tools`, `system`, `demos`, `emulators`, `network` |
 | [`requirements`](#requirements) | array of strings | none | yes | shown in the store | See [App Requirements](Global-Variables-and-Permissions.md#app-requirements) |
+| [`opens`](#opens) | array of strings | none | yes | no | Up to 16 file extensions, 1-8 characters of `a-z 0-9 _ -` each. See [below](#opens) |
 | [`system_clock_khz`](#system_clock_khz) | integer | the OS's 200 MHz | yes | no | `125000`, `150000`, `200000`, `250000`, `300000` |
 | [`min_psram_kb`](#min_psram_kb) | integer | no check | yes | no | KB |
 | [`min_firmware`](#min_firmware) | string | `0.0.0` | no | yes | A released firmware version |
@@ -72,6 +73,19 @@ Picks the launcher's tab and the colour of the default icon. Upper or lower case
 ## `requirements`
 
 What each name does is on the [permissions page](Global-Variables-and-Permissions.md#app-requirements). Names are folded to lower case. Unknown names are ignored: there is no `"video"` or `"network"` requirement. The launcher keeps 127 bytes of the list.
+
+## `opens`
+
+The file extensions your app can open, so the File Manager can offer it for those files. See [Opening Files](Opening-Files.md) for how the player picks an app and how your app receives the file.
+
+```json
+"opens": ["mp3", "wav", "qoa"]
+```
+
+- At most 16 extensions, each 1-8 characters of `a-z`, `0-9`, `_` and `-`.
+- Write them in lower case with no dot. Upper case is folded, and one leading dot is ignored, so `".QOA"` means `qoa`.
+- Extra entries are dropped: anything past the 16th, duplicates, and entries that are empty, too long, hold other characters or are not strings. A value that is not an array, or an array with no closing `]`, gives no extensions.
+- Firmware before native API 12 ignores the field.
 
 ## `system_clock_khz`
 

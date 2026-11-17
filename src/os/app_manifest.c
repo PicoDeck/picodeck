@@ -176,6 +176,60 @@ static void json_get_requirements(const char *json, const char *end,
     }
 }
 
+static bool opens_char_ok(char c) {
+    return (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' ||
+           c == '-';
+}
+
+// The "opens" array as a space-separated list of folded extensions.  One
+// leading '.' is dropped; entries that are not strings, are empty, longer
+// than APP_OPENS_EXT_MAX or hold anything outside [a-z0-9_-] are skipped, as
+// are duplicates.  Stops after APP_OPENS_MAX kept.  An unterminated or
+// non-array value gives an empty list.
+static void json_get_opens(const char *json, const char *end, char *out,
+                           size_t out_len) {
+    out[0] = '\0';
+    const char *p = find_key(json, end, "opens");
+    if (!p)
+        return;
+    p = skip_sep(p, end);
+    if (p >= end || *p != '[')
+        return;
+    const char *close = p;
+    while (close < end && *close != ']')
+        close++;
+    if (close >= end)
+        return;  // unterminated array
+
+    size_t used = 0;
+    int kept = 0;
+    for (p++; p < close && kept < APP_OPENS_MAX; p++) {
+        if (*p != '"')
+            continue;
+        const char *q = p + 1;  // find the closing quote, skipping escapes
+        while (q < close && *q != '"')
+            q += (*q == '\\' && q + 1 < close) ? 2 : 1;
+        char name[APP_OPENS_EXT_MAX + 4];
+        read_string(p + 1, q, name, sizeof(name));
+        bool truncated = (size_t)(q - (p + 1)) >= sizeof(name);
+        p = q;  // loop increment steps past the closing quote
+        fold_lower(name);
+        const char *ext = name[0] == '.' ? name + 1 : name;
+        size_t n = strlen(ext);
+        bool ok = n > 0 && n <= APP_OPENS_EXT_MAX && !truncated;
+        for (size_t i = 0; ok && i < n; i++)
+            ok = opens_char_ok(ext[i]);
+        if (!ok || app_requirements_has(out, ext) ||
+            used + (used ? 1 : 0) + n + 1 > out_len)
+            continue;
+        if (used)
+            out[used++] = ' ';
+        memcpy(out + used, ext, n + 1);
+        used += n;
+        kept++;
+    }
+}
+
 bool app_requirements_has(const char *list, const char *name) {
     if (!list || !name || !name[0])
         return false;
@@ -259,6 +313,10 @@ void app_manifest_parse(const char *json, size_t len, const char *dir_name,
                               sizeof(app->requirements));
     else
         app->requirements[0] = '\0';
+    if (json)
+        json_get_opens(json, end, app->opens, sizeof(app->opens));
+    else
+        app->opens[0] = '\0';
     app->has_root_filesystem =
         app_requirements_has(app->requirements, "root-filesystem");
     app->has_http = app_requirements_has(app->requirements, "http");
@@ -283,6 +341,7 @@ void app_manifest_parse(const char *json, size_t len, const char *dir_name,
 void app_manifest_defaults(const char *dir_name, app_entry_t *app) {
     default_id(dir_name, app->id, sizeof(app->id));
     app->requirements[0] = '\0';
+    app->opens[0] = '\0';
     copy_str(app->name, sizeof(app->name), dir_name);
     app->description[0] = '\0';
     copy_str(app->version, sizeof(app->version), "?");

@@ -35,6 +35,7 @@ static void test_full_manifest(void) {
   CHECK(!a.has_root_filesystem);
   CHECK_EQ_U32(a.system_clock_khz, 250000);
   CHECK_EQ_U32(a.min_psram_kb, 4096);
+  CHECK_STR(a.opens, "");  // no "opens" in this JSON
 }
 
 static void test_defaults(void) {
@@ -57,6 +58,7 @@ static void test_defaults(void) {
   CHECK_STR(b.description, "");
   CHECK_STR(b.category, "");
   CHECK(!b.has_http);
+  CHECK_STR(b.opens, "");
   CHECK_EQ_U32(b.min_psram_kb, 0);
 }
 
@@ -332,6 +334,56 @@ static void test_hidden_name_valid(void) {
   CHECK(!app_hidden_name_valid(n64));
 }
 
+static void test_opens_parsed(void) {
+  app_entry_t a = parse("{\"opens\": [\"mp3\", \"WAV\", \".qoa\"]}");
+  CHECK_STR(a.opens, "mp3 wav qoa");  // folded; one leading dot ignored
+  CHECK(app_requirements_has(a.opens, "wav"));
+  CHECK(!app_requirements_has(a.opens, "mp"));
+}
+
+static void test_opens_drops_invalid(void) {
+  // too long, a dot, empty, not a string, a slash, ok, duplicate, ".."
+  app_entry_t a = parse("{\"opens\": [\"abcdefghi\", \"a.b\", \"\", 7, "
+                        "\"mp/3\", \"ok\", \"OK\", \"..\"]}");
+  CHECK_STR(a.opens, "ok");
+}
+
+static void test_opens_eight_chars_fit(void) {
+  app_entry_t a = parse("{\"opens\": [\"abcdefgh\"]}");
+  CHECK_STR(a.opens, "abcdefgh");
+}
+
+static void test_opens_caps_at_16(void) {
+  char json[512] = "{\"opens\": [";
+  char want[160] = "";
+  for (int i = 1; i <= 20; i++) {
+    char e[16];
+    snprintf(e, sizeof(e), "e%02d", i);
+    strcat(json, i > 1 ? ", \"" : "\"");
+    strcat(json, e);
+    strcat(json, "\"");
+    if (i <= APP_OPENS_MAX) {
+      if (i > 1) strcat(want, " ");
+      strcat(want, e);
+    }
+  }
+  strcat(json, "]}");
+  app_entry_t a = parse(json);
+  CHECK_STR(a.opens, want);
+  CHECK(strlen(a.opens) < sizeof(a.opens));
+}
+
+static void test_opens_missing_or_malformed(void) {
+  app_entry_t a = parse("{}");
+  CHECK_STR(a.opens, "");
+  app_entry_t b = parse("{\"opens\": \"mp3\"}");  // not an array
+  CHECK_STR(b.opens, "");
+  app_entry_t c = parse("{\"opens\": [\"mp3\"");  // unterminated
+  CHECK_STR(c.opens, "");
+  app_entry_t d = parse("{\"opens\": []}");
+  CHECK_STR(d.opens, "");
+}
+
 // Every committed app.json parses to a valid id.
 static void test_real_manifests(void) {
   static const char *k_apps[] = {"hello", "hello_c", "snake", "store",
@@ -369,6 +421,11 @@ int main(void) {
   test_id_valid();
   test_overlong_id_is_refused();
   test_hidden_name_valid();
+  test_opens_parsed();
+  test_opens_drops_invalid();
+  test_opens_eight_chars_fit();
+  test_opens_caps_at_16();
+  test_opens_missing_or_malformed();
   test_real_manifests();
   return check_report("test_app_manifest");
 }

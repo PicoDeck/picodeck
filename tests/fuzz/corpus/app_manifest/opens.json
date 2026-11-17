@@ -1,0 +1,10 @@
+{
+  "id": "com.example.player",
+  "name": "Player",
+  "description": "Plays audio files",
+  "version": "1.0.0",
+  "author": "Example",
+  "requirements": ["audio"],
+  "opens": ["mp3", "WAV", ".qoa", "", 7, "toolongext", "a.b"],
+  "category": "tools"
+}

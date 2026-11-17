@@ -24,7 +24,13 @@
 // must have one spelling); it is NOT validated here — the launcher refuses
 // an app whose id fails app_manifest_id_valid().  Default ids are sanitised
 // from the directory name and always valid.  requirements holds the folded
-// names from the "requirements" array, space-separated.
+// names from the "requirements" array, space-separated.  opens holds the
+// extensions from the "opens" array the same way: one leading '.' ignored,
+// folded to lower case, 1..APP_OPENS_EXT_MAX characters of [a-z0-9_-],
+// duplicates and invalid entries skipped, at most APP_OPENS_MAX kept
+// ("mp3 wav").  Look one up with app_requirements_has(app->opens, ext).
+#define APP_OPENS_MAX 16
+#define APP_OPENS_EXT_MAX 8
 void app_manifest_parse(const char *json, size_t len, const char *dir_name,
                         app_entry_t *app);
 
