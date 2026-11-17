@@ -156,7 +156,7 @@ Opens a file in the app that opens its type, perhaps asking with the "Open withâ
 
 | `reason` | When |
 |----------|------|
-| `"bad path"` | Not an absolute path, `/` itself, longer than 191 bytes, or with a `.` or `..` component, a name ending in `.` or a space, a control character (an embedded NUL too) or one of `"*:<>?\|`. The path is canonicalised first, so `\` and repeated or trailing `/` are fine. A `.lua` file whose name is over 63 characters is refused too |
+| `"bad path"` | Not an absolute path, `/` itself, longer than 191 bytes, or with a `.` or `..` component, a name ending in `.` or a space, a control character (an embedded NUL too) or one of `"*:<>?\|`. The path is canonicalised first, so `\` and repeated or trailing `/` are fine. A `.lua` file that would run with Run script is also refused when its file name is over 63 characters or its folder over 127 (an editor still opens it) |
 | `"permission denied"` | Your app could not read the path itself (checked before anything else, so it says nothing about the file) |
 | `"not found"` | No such file |
 | `"not a file"` | The path is a folder |
@@ -164,6 +164,7 @@ Opens a file in the app that opens its type, perhaps asking with the "Open withâ
 | `"no app opens files without an extension"` | The file name has no extension, or one that is not 1-8 characters of letters, digits, `_` and `-` (upper case is folded and accepted: `.MP3` is `mp3`) |
 | `"cancelled"` | The player pressed Esc (or the system menu key) at "Open withâ€¦" |
 | `"an installed app already has the id script.<name>"` | A `.lua` file would run as [Run script](Opening-Files.md#lua-files-run-script), but a listed app has that id (it would share its data folder); a toast also says so |
+| `"running a script needs root-filesystem"` | A `.lua` file, a caller without `root-filesystem`, and no other app opens `lua` files (Run script is only for callers with `root-filesystem`) |
 | `"out of memory"` | The firmware had no memory for the choice or the open |
 
 ```lua

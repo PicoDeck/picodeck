@@ -113,3 +113,55 @@ def test_removed_script_is_skipped(sim_factory, test_sd_card):
         *CALLER_RETURNED]
     assert _os(sim, "[LAUNCHER] Return to ") == [
         "[LAUNCHER] Return to /scripts/probe.lua skipped: not found"]
+
+
+# ── Run script is for callers with root-filesystem (spec 6.2's reasoning) ──
+
+def test_sandboxed_caller_cannot_run_a_script(sim_factory, test_sd_card):
+    sd = test_sd_card
+    _file(sd, "data/com.test.caller/x.lua", 'picocalc.sys.log("NODE script ran")')
+    _caller(sd, OPEN("caller", "/data/com.test.caller/x.lua"), requirements=())
+    sim = sim_factory(sd)
+    _run(sim)
+    assert _nodes(sim) == ["caller start file=nil returned=false",
+                           "caller open false running a script needs root-filesystem",
+                           "caller end"]
+    assert _os(sim, "[OPEN] .lua -> ") == []
+
+
+def test_sandboxed_caller_gets_the_editor_not_run_script(sim_factory, test_sd_card):
+    sd = test_sd_card
+    _file(sd, "data/com.test.caller/x.lua", 'picocalc.sys.log("NODE script ran")')
+    _caller(sd, OPEN("caller", "/data/com.test.caller/x.lua"), requirements=())
+    _handler(sd, "ed", ["txt", "lua"])
+    sim = sim_factory(sd)
+    _run(sim)  # ed is the only handler left: no list
+    assert _os(sim, "[OPEN] list ") == []
+    assert _nodes(sim) == ["caller start file=nil returned=false",
+                           "ed start file=/data/com.test.caller/x.lua returned=false",
+                           "ed end", *CALLER_RETURNED]
+    assert _os(sim, "[OPEN] .lua -> ") == ["[OPEN] .lua -> com.test.ed"]
+
+
+def test_script_id_prefix_is_reserved(sim_factory, test_sd_card):
+    sd = test_sd_card
+    stage_lua_app(sd, "other", 'picocalc.sys.log("NODE other ran")', hidden=False,
+                  id="script.probe", opens=["aa"])
+    sim = sim_factory(sd)
+    sim.launch_app("other")
+    sim.wait_for_exit(timeout=15)
+    assert "NODE other ran" not in [ln.get("text") for ln in sim.get_log_lines()]
+    log = (sd / "system" / "error.log").read_text()
+    assert "the id prefix script. is reserved for Run script" in log, log
+    # and it is no handler either: nothing opens .aa
+    _file(sd, "files/x.aa")
+    stage_lua_app(sd, "caller", node_open_aa(), requirements=["root-filesystem"])
+    sim = sim_factory(sd)
+    _run(sim)
+    assert _nodes(sim) == ["caller start file=nil returned=false",
+                           "caller open false no app opens .aa files", "caller end"]
+
+
+def node_open_aa():
+    from test_open_files import node
+    return node("caller", start=OPEN("caller", "/files/x.aa"))

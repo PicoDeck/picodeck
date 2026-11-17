@@ -21,6 +21,7 @@ typedef enum {
     FILE_OPEN_APP_FOLDER = -7,   // "opening an app folder needs root-filesystem"   (Task 9)
     FILE_OPEN_ID_CLASH = -8,     // "an installed app already has the id <id>"      (Tasks 8, 9)
     FILE_OPEN_NO_MEMORY = -9,    // "out of memory"
+    FILE_OPEN_SCRIPT_NEEDS_ROOT = -10,  // "running a script needs root-filesystem"
 } file_open_status_t;
 
 // For the running app: check, resolve (maybe showing "Open with…"), and on success record the
@@ -30,9 +31,14 @@ typedef enum {
 // itself (DENIED, before anything about the file is looked at); the file must
 // exist (NOT_FOUND) and not be a folder (NOT_A_FILE); it needs an extension
 // (NO_APP); then /system/file-types.json and the launcher's handlers decide
-// (ft_resolve): no handler is a toast and NO_APP, a list is "Open with…"
+// (ft_resolve), without Run script unless the caller has root-filesystem (a
+// sandboxed app could plant a script to reach another script's data): no
+// handler is a toast and NO_APP (a .lua file with Run script dropped and
+// nothing else: SCRIPT_NEEDS_ROOT, no toast), a list is "Open with…"
 // (the choice is saved; Esc is CANCELLED). The store is read fresh; one that
-// cannot be read is replaced by an empty one that is never saved.
+// cannot be read is replaced by an empty one that is never saved. Last, for
+// Run script, the file name and folder must fit an app entry (BAD_PATH) and
+// no listed app may have the id script.<name> (ID_CLASH).
 //
 // Runs on the calling app's stack (the 64 KB Lua stack): it keeps the
 // resolution (~600 B) and the handler list there. Logs `[OPEN] ...` lines to

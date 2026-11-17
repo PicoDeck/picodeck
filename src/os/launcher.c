@@ -869,6 +869,14 @@ static bool run_app_entry(app_entry_t *app, int idx) {
     return false;
   }
 
+  // "script." ids are Run script's: an app with one would own a script's
+  // data folder (and a sandboxed app could plant a script to reach it).
+  if (!app->is_script && app_manifest_id_reserved(app->id)) {
+    launcher_refuse(app, "Cannot launch app:", "the id prefix script. is reserved for Run script",
+                    app->id, heap, "Use another \"id\" in app.json.");
+    return false;
+  }
+
   // Refuse up front when the app declares a contiguous-PSRAM requirement the
   // heap cannot meet.  Total free bytes are not the test: a native image or
   // a big asset arena needs ONE block, and a fragmented heap fails that with
@@ -1150,8 +1158,10 @@ static bool run_session(app_entry_t *first, int idx, const char *file) {
     }
     if (returning)
       SESSION_LOG("Returning to %s", cur->path);
-    else
+    else if (cur->file[0])
       SESSION_LOG("Opening %s with %s", cur->path, cur->file);
+    else
+      SESSION_LOG("Opening %s", cur->path);
     app_identity_set_next_launch(cur->file, returning);
     run_app_entry(app, app->is_script ? -1 : listed_index(app->path));
   }
@@ -1663,7 +1673,7 @@ int launcher_handlers(ft_handler_t *out, int max) {
   for (int i = 0; s_apps && i < s_app_count && n < max; i++) {
     const app_entry_t *a = &s_apps[i];
     // An app the launcher would refuse to start opens nothing.
-    if (!a->opens[0] || !app_manifest_id_valid(a->id))
+    if (!a->opens[0] || !app_manifest_id_valid(a->id) || app_manifest_id_reserved(a->id))
       continue;
     out[n].id = a->id;
     out[n].name = a->name;

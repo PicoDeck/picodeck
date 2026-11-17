@@ -60,6 +60,11 @@ bool app_manifest_script_id(const char *script_path, char id[80]);
 // "." nor containing "..", and not ending in "." (FatFS strips it).
 bool app_manifest_id_valid(const char *id);
 
+// Ids starting with "script." (any case) belong to Run script: an app may not
+// have one (the launcher refuses it), so a script's data folder
+// /data/script.<name> can never be an app's own.
+bool app_manifest_id_reserved(const char *id);
+
 // Is `name` one of the space-separated names in `list` (app_entry_t
 // .requirements)?  Whole names only.
 bool app_requirements_has(const char *list, const char *name);

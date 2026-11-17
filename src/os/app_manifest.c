@@ -418,6 +418,10 @@ bool app_manifest_script_entry(const char *script_path, app_entry_t *app) {
     return true;
 }
 
+bool app_manifest_id_reserved(const char *id) {
+    return id && strncasecmp(id, "script.", 7) == 0;
+}
+
 bool app_manifest_id_valid(const char *id) {
     if (!id || !id[0])
         return false;

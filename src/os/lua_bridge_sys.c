@@ -143,7 +143,9 @@ static int l_sys_exit(lua_State *L) {
 // opens its type (file_open.c). Returns false, reason when nothing happens;
 // otherwise it does not return: the app ends as at sys.exit() and the
 // launcher's session runs the chosen app, then starts this one again with
-// APP_RETURNED. Needs no requirement; the caller check is file_open's.
+// APP_RETURNED. Needs no requirement; the caller check is file_open's, and so are
+// the reasons (file_open.h lists them, incl. "running a script needs
+// root-filesystem" for a .lua file from a sandboxed caller).
 static int l_sys_open(lua_State *L) {
   size_t len = 0;
   const char *path = luaL_checklstring(L, 1, &len);

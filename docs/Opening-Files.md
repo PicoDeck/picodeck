@@ -97,12 +97,16 @@ On top of its own permissions, an app opened with a file may read the file's fol
 
 ## Lua files: Run script
 
-A loose `.lua` file opens with the firmware's own **Run script** handler. It is listed in "Open with…" like an app and is the default for `lua` unless you pick another. It runs the script as a small app of its own:
+A loose `.lua` file opens with the firmware's own **Run script** handler. It is listed in "Open with…" like an app and is the default for `lua` unless you pick another. It runs the script as a small app of its own.
+
+**Only an app with `root-filesystem` can run a script**, in practice the File Manager. A sandboxed app could otherwise write a `.lua` file in its own data folder and open it: the script would run as `script.<name>` with that name's data folder, which may belong to the owner's own script of that name, so it would reach files the app never could. For a sandboxed caller Run script is not offered at all: it is never the default and never listed. If an editor or another app opens `lua` files, `sys.open` uses that; if none does, it returns `false, "running a script needs root-filesystem"`. Because of the same rule, no app may have an id starting with `script.`: the launcher refuses one ("the id prefix script. is reserved for Run script") and it opens no files.
+
+A script:
 
 - **Files.** The script may read the files in its own folder (not subfolders, so `require` finds only siblings: `require("util")` works, `require("lib.deep")` does not), read and write its data folder `/data/script.<name>`, and read `/system/lib`. Nothing else on the card. `APP_DIR` is the script's folder, `APP_ID` is `script.<name>` and `APP_FILE` is `nil`.
-- **Requirements.** None. A script that needs more (the whole card, audio, sysconfig) gets an `app.json` and becomes an app folder.
+- **Requirements.** None. A script that needs more (the whole card, sysconfig) gets an `app.json` and becomes an app folder.
 - **Network.** A script is like any app without `http`: WiFi isn't switched on for it, but it can use `picocalc.network.http`, `picocalc.tcp` and `picocalc.wifi` if WiFi is already connected.
-- **Identity.** `<name>` is the file name without `.lua`, with every character outside letters, digits, `.`, `_` and `-` turned into `_`, in lower case. The file name is at most 63 characters. Two scripts with the same name in different folders share one data folder `/data/script.<name>`. If an installed app already has the id `script.<name>`, `sys.open` refuses (`false, "an installed app already has the id script.<name>"`).
+- **Identity.** `<name>` is the file name without `.lua`, with every character outside letters, digits, `.`, `_` and `-` turned into `_` (so is a leading `.`, the second dot of a `..`, and a trailing `.`: `a..b.lua` gives `script.a._b`), in lower case. To run as a script the file name is at most 63 characters and its folder at most 127 (an editor still opens longer ones). Two scripts with the same name in different folders share one data folder `/data/script.<name>`. If an installed app already has the id `script.<name>`, `sys.open` refuses (`false, "an installed app already has the id script.<name>"`).
 - **Saved LLM Chat programs** open this way from the File Manager, but a program that uses its `programs/<name>.data/` folder won't find it there.
 
 ## The caller check

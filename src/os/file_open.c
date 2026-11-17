@@ -103,12 +103,27 @@ file_open_status_t file_open_request(const char *path, unsigned flags, char *why
   ft_handler_t h[FO_HANDLERS_MAX];
   int n = launcher_handlers(h, FO_HANDLERS_MAX);
 
+  // Run script only for a caller with root-filesystem (spec 6.2's reasoning
+  // for app folders): else it could plant a script, which runs as
+  // script.<name> with that name's data folder. Dropped here, before the
+  // resolution, so it is never the default and never listed. It is the
+  // last handler.
+  bool script_dropped = false;
+  const app_identity_t *me = app_identity_current();
+  if (!(me && me->root_fs) && n > 0 && strcmp(h[n - 1].id, FT_RUN_SCRIPT_ID) == 0) {
+    n--;
+    script_dropped = true;
+  }
+
   ft_resolution_t res;
   ft_resolve(store, h, n, ext, (flags & FILE_OPEN_ASK) != 0, &res);
 
   int use = -1;
   if (res.verdict == FT_NONE) {
     ft_store_free(store);
+    if (script_dropped && strcmp(ext, "lua") == 0)
+      return fail(FILE_OPEN_SCRIPT_NEEDS_ROOT, why, why_len,
+                  "running a script needs root-filesystem");
     char msg[64];
     snprintf(msg, sizeof(msg), "No app opens .%s files. The App Store may have one.", ext);
     toast_push(msg, TOAST_STYLE_INFO);

@@ -407,6 +407,17 @@ static void test_real_manifests(void) {
   }
 }
 
+static void test_id_reserved(void) {
+  CHECK(app_manifest_id_reserved("script.x"));
+  CHECK(app_manifest_id_reserved("SCRIPT.x"));
+  CHECK(app_manifest_id_reserved("script."));
+  CHECK(!app_manifest_id_reserved("scripts.x"));
+  CHECK(!app_manifest_id_reserved("script"));
+  CHECK(!app_manifest_id_reserved("com.script.x"));
+  CHECK(!app_manifest_id_reserved(""));
+  CHECK(!app_manifest_id_reserved(NULL));
+}
+
 static void test_script_entry(void) {
   app_entry_t a;
   CHECK(app_manifest_script_entry("/scripts/My Dice.lua", &a));
@@ -418,7 +429,7 @@ static void test_script_entry(void) {
   CHECK(!app_manifest_script_entry("/scripts/notes.txt", &a));
   CHECK(!app_manifest_script_entry("/scripts/.lua", &a));
   CHECK(!app_manifest_script_entry("top.lua", &a));
-  // a 100-character name: the id is cut to 79 characters and valid
+  // a 100-character name is refused (past main_file: 63 characters)
   char p[160], n[101];
   memset(n, 'A', 100); n[100] = 0;
   snprintf(p, sizeof p, "/s/%s.lua", n);
@@ -428,6 +439,25 @@ static void test_script_entry(void) {
   CHECK(app_manifest_script_entry(p, &a));
   CHECK(app_manifest_id_valid(a.id));
   CHECK_EQ_U32(strlen(a.id), 7 + 59);
+  // boundaries: a 63-character file name fits, 64 does not
+  memset(n, 'b', 60); n[60] = 0;
+  snprintf(p, sizeof p, "/s/%s.lua", n);
+  CHECK(!app_manifest_script_entry(p, &a));
+  // a folder of 127 characters fits, 128 does not
+  char d[200];
+  memset(d, 'd', 127); d[0] = '/'; d[127] = 0;
+  snprintf(p, sizeof p, "%s/x.lua", d);
+  CHECK(app_manifest_script_entry(p, &a)); CHECK_EQ_U32(strlen(a.path), 127);
+  memset(d, 'd', 128); d[0] = '/'; d[128] = 0;
+  snprintf(p, sizeof p, "%s/x.lua", d);
+  CHECK(!app_manifest_script_entry(p, &a));
+  // a leading '.', a '..' and non-ASCII bytes become '_': the id stays valid
+  CHECK(app_manifest_script_entry("/s/.x.lua", &a)); CHECK_STR(a.id, "script._x");
+  CHECK(app_manifest_id_valid(a.id));
+  CHECK(app_manifest_script_entry("/s/a..b.lua", &a)); CHECK_STR(a.id, "script.a._b");
+  CHECK(app_manifest_id_valid(a.id));
+  CHECK(app_manifest_script_entry("/s/caf\xc3\xa9.lua", &a)); CHECK_STR(a.id, "script.caf__");
+  CHECK(app_manifest_id_valid(a.id));
   // a trailing dot in the name becomes '_'; the cut can end on a dot too
   CHECK(app_manifest_script_entry("/s/a..lua", &a)); CHECK_STR(a.id, "script.a_");
   CHECK(app_manifest_id_valid(a.id));
@@ -459,5 +489,6 @@ int main(void) {
   test_opens_missing_or_malformed();
   test_real_manifests();
   test_script_entry();
+  test_id_reserved();
   return check_report("test_app_manifest");
 }
