@@ -295,6 +295,7 @@ add_executable(picodeck
     src/os/open_session.c
     src/os/app_identity.c
     src/os/app_manifest.c
+    src/os/file_types.c
     src/os/lua_bridge.c
     src/os/lua_bridge_display.c
     src/os/lua_bridge_input.c

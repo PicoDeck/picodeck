@@ -270,6 +270,9 @@ picodeck_unit_test(test_config SOURCES ${SRC}/os/config.c ${SD_FAKE}
                 INCLUDES ${SD_INCLUDES})
 picodeck_unit_test(test_appconfig SOURCES ${SRC}/os/appconfig.c ${SD_FAKE}
                 INCLUDES ${SD_INCLUDES})
+# File types: per-type choices, first sight, resolution, /system/file-types.json.
+picodeck_unit_test(test_file_types SOURCES ${SRC}/os/file_types.c
+                ${SRC}/os/app_manifest.c ${SD_FAKE} INCLUDES ${SD_INCLUDES})
 # The files the firmware owns on the card (issue #92): written at boot.
 picodeck_unit_test(test_card_files SOURCES ${SRC}/os/card_files.c ${SD_FAKE}
                 INCLUDES ${FEEDCOUNT} ${SD_INCLUDES})
