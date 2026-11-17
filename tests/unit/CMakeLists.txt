@@ -61,6 +61,9 @@ picodeck_unit_test(test_font SOURCES ${SRC}/fonts/font.c ${SRC}/fonts/font_6x8.c
                    ${SRC}/fonts/font_8x12.c INCLUDES ${SRC}/fonts)
 picodeck_unit_test(test_elf_plan SOURCES ${SRC}/os/elf_plan.c)
 picodeck_unit_test(test_fs_path SOURCES ${SRC}/os/fs_path.c)
+picodeck_unit_test(test_open_session SOURCES ${SRC}/os/open_session.c ${SRC}/os/fs_path.c
+                   ${SRC}/os/mv_path.c ${CMAKE_CURRENT_SOURCE_DIR}/fakes/umm_fake.c
+                   INCLUDES ${PICODECK_ROOT}/simulator/stubs ${SRC}/os)
 picodeck_unit_test(test_app_manifest SOURCES ${SRC}/os/app_manifest.c)
 picodeck_unit_test(test_wav SOURCES ${SRC}/drivers/wav.c INCLUDES ${SRC}/drivers)
 # QOA probing/decode for the fileplayer, against the vendored reference

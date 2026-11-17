@@ -292,6 +292,7 @@ add_executable(picodeck
     src/os/native_loader.c
     src/os/elf_plan.c
     src/os/fs_path.c
+    src/os/open_session.c
     src/os/app_identity.c
     src/os/app_manifest.c
     src/os/lua_bridge.c

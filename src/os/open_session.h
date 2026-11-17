@@ -1,0 +1,35 @@
+#pragma once
+
+// The open session: the pending "open this file in that app" request, the
+// list of where to return to (4 deep) and the caller check (spec 6.2).
+// Pure: host-tested in tests/unit/test_open_session.c.
+
+#include "fs_path.h"
+
+#include <stdbool.h>
+
+#define OPEN_PATH_MAX 192          // a path sys.open accepts, NUL included
+#define OPEN_RETURN_DEPTH 4
+
+typedef enum { OPEN_HOP_APP = 0, OPEN_HOP_SCRIPT = 1 } open_hop_kind_t;
+
+typedef struct {
+    open_hop_kind_t kind;
+    char path[OPEN_PATH_MAX];      // APP: the app's directory; SCRIPT: the script file
+    char file[OPEN_PATH_MAX];      // APP: the file it was opened with, "" for none
+} open_hop_t;
+
+bool open_session_init(void);      // one umm block, once per boot (idempotent); false on no memory
+void open_session_reset(void);     // empty list, no request
+bool open_session_set_request(const open_hop_t *next);   // replaces a pending one; false before init
+bool open_session_take_request(open_hop_t *out);         // false when none
+bool open_session_pending(void);
+void open_session_push_return(const open_hop_t *hop);    // full: the oldest entry is dropped
+bool open_session_pop_return(open_hop_t *out);           // newest first; false when empty
+int  open_session_depth(void);
+
+bool open_canon(const char *in, char out[OPEN_PATH_MAX]); // mv_path_canon; false = "bad path"
+
+typedef enum { OPEN_CHECK_OK = 0, OPEN_CHECK_DENIED, OPEN_CHECK_APP_FOLDER } open_check_t;
+// Spec 6.2: the caller must be able to read `canon` itself, and an app folder needs root_fs.
+open_check_t open_check(const fs_access_t *caller, const char *canon, bool app_folder);
