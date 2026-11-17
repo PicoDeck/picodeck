@@ -238,6 +238,39 @@ static bool read_str(rd_t *r, char *out, size_t cap, bool *usable) {
     return true;
 }
 
+// JSON number: -? (0 | [1-9][0-9]*) (. [0-9]+)? ([eE] [+-]? [0-9]+)?
+static bool json_number(const char *b, size_t n) {
+    size_t i = 0;
+    if (i < n && b[i] == '-')
+        i++;
+    if (i >= n || b[i] < '0' || b[i] > '9')
+        return false;
+    if (b[i] == '0')
+        i++;
+    else
+        while (i < n && b[i] >= '0' && b[i] <= '9')
+            i++;
+    if (i < n && b[i] == '.') {
+        i++;
+        size_t d = i;
+        while (i < n && b[i] >= '0' && b[i] <= '9')
+            i++;
+        if (i == d)
+            return false;
+    }
+    if (i < n && (b[i] == 'e' || b[i] == 'E')) {
+        i++;
+        if (i < n && (b[i] == '+' || b[i] == '-'))
+            i++;
+        size_t d = i;
+        while (i < n && b[i] >= '0' && b[i] <= '9')
+            i++;
+        if (i == d)
+            return false;
+    }
+    return i == n;
+}
+
 static bool skip_value(rd_t *r, int depth);
 
 static bool skip_container(rd_t *r, char close, bool object, int depth) {
@@ -288,10 +321,7 @@ static bool skip_value(rd_t *r, int depth) {
     if ((n == 4 && !memcmp(b, "true", 4)) || (n == 5 && !memcmp(b, "false", 5)) ||
         (n == 4 && !memcmp(b, "null", 4)))
         return true;
-    for (size_t i = 0; i < n; i++)
-        if (!strchr("+-.eE0123456789", b[i]))
-            return false;
-    return true;
+    return json_number(b, n);
 }
 
 // One type's object; the type's key `ext` is valid (or not: then only checked).
@@ -415,26 +445,25 @@ static void w_type(wr_t *w, const ft_store_t *s, const ft_type_t *t) {
 char *ft_store_format(const ft_store_t *s, int *len) {
     if (!s)
         return NULL;
-    // How many types fit under the cap (a single one always does).
-    int fit = 0;
     wr_t c = {NULL, 2};                  // "{\n"
     for (int i = 0; i < s->n_types; i++) {
-        wr_t one = {NULL, 0};
-        w_type(&one, s, &s->types[i]);
-        if (c.len + one.len + 2 + 3 > FT_STORE_MAX_BYTES)   // ",\n" and the tail "\n}\n"
-            break;
-        c.len += one.len + 2;
-        fit++;
+        w_type(&c, s, &s->types[i]);
+        c.len += 2;                      // ",\n", or the last one's "\n" and "}\n" below
     }
-    int total = fit ? c.len - 2 + 3 : 2 + 2;   // drop the last ",\n", add "\n}\n"; empty: "{\n}\n"
+    int total = s->n_types ? c.len - 2 + 3 : 4;   // drop the last ",\n", add "\n}\n"; empty: "{\n}\n"
+    if (total > FT_STORE_MAX_BYTES) {
+        printf("[FILETYPES] store would be %d bytes (limit %d): not written\n", total,
+               FT_STORE_MAX_BYTES);
+        return NULL;
+    }
     char *out = umm_malloc((size_t)total + 1);
     if (!out)
         return NULL;
     wr_t w = {out, 0};
     w_str(&w, "{\n");
-    for (int i = 0; i < fit; i++) {
+    for (int i = 0; i < s->n_types; i++) {
         w_type(&w, s, &s->types[i]);
-        w_str(&w, i + 1 < fit ? ",\n" : "\n");
+        w_str(&w, i + 1 < s->n_types ? ",\n" : "\n");
     }
     w_str(&w, "}\n");
     out[w.len] = '\0';
@@ -447,15 +476,19 @@ ft_store_t *ft_store_load(void) {
     ft_store_t *s = ft_store_new();
     if (!s)
         return NULL;
+    sd_atomic_recover(FT_STORE_PATH);
     int size = sdcard_fsize(FT_STORE_PATH);
-    if (size < 0 || size > FT_STORE_MAX_BYTES)
-        return s;
+    if (size <= 0 || size > FT_STORE_MAX_BYTES)
+        return s;                        // missing, empty or too big: start empty
     int n = 0;
     char *buf = sdcard_read_file(FT_STORE_PATH, &n);
-    if (!buf)
-        return s;
+    if (!buf) {                          // there, but unreadable: never overwrite it
+        printf("[FILETYPES] %s: cannot read\n", FT_STORE_PATH);
+        ft_store_free(s);
+        return NULL;
+    }
     if (n > 0 && n <= FT_STORE_MAX_BYTES && !ft_store_parse(s, buf, (size_t)n))
-        printf("[FT] %s damaged: starting empty\n", FT_STORE_PATH);
+        printf("[FILETYPES] %s damaged: starting empty\n", FT_STORE_PATH);
     umm_free(buf);
     return s;
 }
@@ -561,49 +594,59 @@ static const char *next_token(const char *p, char out[FT_EXT_MAX + 1], bool *val
     return p;
 }
 
+// Drop the pool ids no seen list and no default refers to; the bitmaps and
+// defaults are remapped.  True if any id went.
+static bool pool_compact(ft_store_t *s) {
+    int map[FT_IDS_MAX];
+    int keep = 0;
+    for (int i = 0; i < s->n_ids; i++) {
+        bool used = false;
+        for (int t = 0; t < s->n_types && !used; t++)
+            used = s->types[t].def == i || bit_get(s->types[t].seen, i);
+        map[i] = used ? keep++ : -1;
+    }
+    if (keep == s->n_ids)
+        return false;
+    for (int i = 0; i < s->n_ids; i++)
+        if (map[i] >= 0 && map[i] != i)
+            memcpy(s->ids[map[i]], s->ids[i], ID_MAX);
+    for (int t = 0; t < s->n_types; t++) {
+        ft_type_t *ty = &s->types[t];
+        uint8_t ns[SEEN_BYTES] = {0};
+        for (int i = 0; i < s->n_ids; i++)
+            if (map[i] >= 0 && bit_get(ty->seen, i))
+                bit_set(ns, map[i]);
+        memcpy(ty->seen, ns, sizeof(ns));
+        ty->def = (ty->def >= 0) ? (int8_t)map[ty->def] : (int8_t)-1;
+    }
+    for (int i = keep; i < s->n_ids; i++)
+        memset(s->ids[i], 0, ID_MAX);
+    s->n_ids = keep;
+    return true;
+}
+
 bool ft_note_handlers(ft_store_t *s, const ft_handler_t *h, int n) {
     if (!s || !h)
         return false;
     bool changed = false;
-    // Make room first: more new ids than the pool holds drops the ones no
-    // handler uses any more.
-    int need = 0;
-    for (int i = 0; i < n; i++) {
-        if (!id_valid(h[i].id) || id_find(s, h[i].id) >= 0)
-            continue;
-        bool dup = false;
-        for (int j = 0; j < i; j++)
-            if (id_valid(h[j].id) && strcmp(h[j].id, h[i].id) == 0)
-                dup = true;
-        if (!dup)
-            need++;
-    }
-    if (need > 0 && s->n_ids + need > FT_IDS_MAX) {
-        int map[FT_IDS_MAX];
-        int keep = 0;
+    // Each type remembers only the ids that are a handler of it now; stored
+    // defaults stay (one per type; resolution ignores a stale one).
+    for (int ti = 0; ti < s->n_types; ti++) {
+        ft_type_t *ty = &s->types[ti];
         for (int i = 0; i < s->n_ids; i++) {
-            bool used = false;
-            for (int j = 0; j < n && !used; j++)
-                used = h[j].id && strcmp(h[j].id, s->ids[i]) == 0;
-            map[i] = used ? keep++ : -1;
+            if (!bit_get(ty->seen, i))
+                continue;
+            bool live = false;
+            for (int j = 0; j < n && !live; j++)
+                live = h[j].id && strcmp(h[j].id, s->ids[i]) == 0 && handler_opens(&h[j], ty->ext);
+            if (!live) {
+                ty->seen[i >> 3] &= (uint8_t)~(1u << (i & 7));
+                changed = true;
+            }
         }
-        for (int i = 0; i < s->n_ids; i++)
-            if (map[i] >= 0 && map[i] != i)
-                memcpy(s->ids[map[i]], s->ids[i], ID_MAX);
-        for (int t = 0; t < s->n_types; t++) {
-            ft_type_t *ty = &s->types[t];
-            uint8_t ns[SEEN_BYTES] = {0};
-            for (int i = 0; i < s->n_ids; i++)
-                if (map[i] >= 0 && bit_get(ty->seen, i))
-                    bit_set(ns, map[i]);
-            memcpy(ty->seen, ns, sizeof(ns));
-            ty->def = (ty->def >= 0) ? (int8_t)map[ty->def] : (int8_t)-1;
-        }
-        for (int i = keep; i < s->n_ids; i++)
-            memset(s->ids[i], 0, ID_MAX);
-        s->n_ids = keep;
-        changed = true;
     }
+    if (pool_compact(s))
+        changed = true;
     for (int i = 0; i < n; i++) {
         char ext[FT_EXT_MAX + 1];
         bool valid;

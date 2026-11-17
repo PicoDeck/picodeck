@@ -3,6 +3,7 @@
 #include "check.h"
 #include "file_types.h"
 #include "fakes/sdcard_fake.h"
+#include "umm_malloc.h"
 
 #include <stdint.h>
 #include <stdio.h>
@@ -195,8 +196,8 @@ static void test_store_round_trip(void) {
   char *b = fmt(t, &l2);
   CHECK(l1 == l2 && memcmp(a, b, (size_t)l1) == 0);
   CHECK_STR(ft_store_default(t, "mp3"), "net.picodeck.mediaplayer");
-  free(a);
-  free(b);
+  umm_free(a);
+  umm_free(b);
   ft_store_free(t);
   ft_store_free(s);
   // empty store
@@ -205,7 +206,7 @@ static void test_store_round_trip(void) {
   t = ft_store_new();
   CHECK(ft_store_parse(t, a, (size_t)l1));
   CHECK(!ft_store_has_type(t, "mp3"));
-  free(a);
+  umm_free(a);
   ft_store_free(t);
   ft_store_free(s);
 }
@@ -214,7 +215,7 @@ static void test_store_parse_tolerant(void) {
   ft_store_t *s = fresh();
   const char *j =
       " {\"mp3\" : { \"seen\":[ \"com.x.tapedeck\" , \"bad id\", \"a\\u0041\" ],"
-      " \"extra\": {\"a\":[1,2.5e3,true,null,{\"b\":\"c\\\"d\"}]}, \"default\":\"com.x.tapedeck\"},"
+      " \"extra\": {\"a\":[1,2.5e3,-0.5E-2,true,null,{\"b\":\"c\\\"d\"}]}, \"default\":\"com.x.tapedeck\"},"
       "\"BAD\": {\"default\": \"com.x.tapedeck\"}, \"toolongext\": {}, "
       "\"jpg\": {\"default\": \"nope nope\", \"seen\": []}}\n";
   CHECK(ft_store_parse(s, j, strlen(j)));
@@ -236,6 +237,8 @@ static void test_store_damaged_is_empty(void) {
       "{\"mp3\":{\"default\":5}}", "{\"mp3\":{}", "{\"mp3\":{}} x", "{\"mp3\":{},}",
       "{\"mp3\":{\"seen\":[\"a\",]}}", "{\"mp3\":{\"default\":\"a\\q\"}}",
       "{\"mp3\":{\"x\":tru}}", "{\"mp3\":{\"seen\":\"a\"}}", "{mp3:{}}",
+      "{\"a\":{\"x\":--}}", "{\"a\":{\"x\":.}}", "{\"a\":{\"x\":1e}}", "{\"a\":{\"x\":01}}",
+      "{\"a\":{\"x\":1.}}",
   };
   for (size_t i = 0; i < sizeof(bad) / sizeof(bad[0]); i++) {
     ft_store_t *s = fresh();
@@ -324,7 +327,6 @@ static void test_store_full_still_resolves(void) {
   CHECK(r.verdict == FT_USE);
   ft_resolve(s, two, 2, "zz9", false, &r);
   CHECK(r.verdict == FT_ASK && r.always);
-  CHECK(!ft_note_handlers(s, two, 2));
   // and a full store formats and reloads
   int len;
   char *b = fmt(s, &len);
@@ -332,30 +334,63 @@ static void test_store_full_still_resolves(void) {
   ft_store_t *t = ft_store_new();
   CHECK(ft_store_parse(t, b, (size_t)len));
   CHECK(ft_store_has_type(t, "t127") && ft_store_is_seen(t, "t5", TD.id));
-  free(b);
+  umm_free(b);
   ft_store_free(t);
+  (void)ft_note_handlers(s, two, 2);   // a full store: no crash, no new type
+  CHECK(!ft_store_has_type(s, "zz9"));
   ft_store_free(s);
 }
 
 static void test_ids_pool_full_prunes_uninstalled(void) {
   ft_store_t *s = fresh();
   char id[32];
-  for (int i = 0; i < FT_IDS_MAX; i++) {
+  for (int i = 0; i < FT_IDS_MAX - 2; i++) {
     snprintf(id, sizeof id, "old.app%d", i);
-    CHECK(ft_store_add_seen(s, "txt", id));
+    CHECK(ft_store_add_seen(s, "old", id));
   }
+  // the two keepers sit at the end of the pool
+  CHECK(ft_store_add_seen(s, "txt", ED.id));
+  CHECK(ft_store_set_default(s, "txt", ED.id));
+  CHECK(ft_store_add_seen(s, "mp3", TD.id));
+  CHECK(ft_store_set_default(s, "mp3", TD.id));
   CHECK(!ft_store_add_seen(s, "txt", "one.too.many"));
-  CHECK(ft_store_add_seen(s, "txt", "old.app3"));   // already pooled
-  ft_handler_t h[] = {MP, TD};
-  CHECK(ft_note_handlers(s, h, 2));
-  CHECK(ft_store_is_seen(s, "mp3", MP.id) && ft_store_is_seen(s, "mp3", TD.id));
-  CHECK(!ft_store_is_seen(s, "txt", "old.app3"));
-  CHECK(ft_store_has_type(s, "txt"));
+  ft_handler_t h[] = {ED, TD, MP};
+  CHECK(ft_note_handlers(s, h, 3));
+  CHECK(ft_store_is_seen(s, "txt", ED.id) && ft_store_is_seen(s, "mp3", TD.id));
+  CHECK_STR(ft_store_default(s, "txt"), ED.id);
+  CHECK_STR(ft_store_default(s, "mp3"), TD.id);
+  CHECK(!ft_store_is_seen(s, "old", "old.app3") && !ft_store_is_seen(s, "old", "old.app90"));
+  CHECK(ft_store_is_seen(s, "jpg", MP.id) && ft_store_is_seen(s, "lua", ED.id));
+  CHECK(!ft_store_is_seen(s, "mp3", MP.id));     // mp3 had an entry: MP is new there
+  CHECK(!ft_note_handlers(s, h, 3));
   ft_store_free(s);
 }
 
-static void test_format_respects_cap(void) {
+static void test_note_trims_seen_to_current_handlers(void) {
   ft_store_t *s = fresh();
+  ft_handler_t both[] = {MP, TD};
+  ft_note_handlers(s, both, 2);
+  ft_store_set_default(s, "mp3", TD.id);
+  ft_handler_t only_mp[] = {MP};
+  CHECK(ft_note_handlers(s, only_mp, 1));
+  CHECK(!ft_store_is_seen(s, "mp3", TD.id) && ft_store_is_seen(s, "mp3", MP.id));
+  CHECK_STR(ft_store_default(s, "mp3"), TD.id);   // a stored default survives its app
+  CHECK(!ft_note_handlers(s, only_mp, 1));
+  ft_resolution_t r;
+  ft_resolve(s, only_mp, 1, "mp3", false, &r);
+  CHECK(r.verdict == FT_USE && r.use == 0);
+  ft_resolve(s, both, 2, "mp3", false, &r);      // the app comes back: asked once
+  CHECK(r.verdict == FT_ASK && r.always);
+  CHECK(r.rows[0].handler == 1 && r.rows[0].is_default);
+  CHECK(r.rows[1].handler == 0 && !r.rows[1].is_new);
+  CHECK(r.n_rows == 2);
+  ft_store_free(s);
+}
+
+static void test_format_over_cap_is_null(void) {
+  ft_store_t *s = fresh();
+  const char *old = "{\"mp3\": {\"default\": \"\", \"seen\": []}}\n";
+  sdfake_put(FT_STORE_PATH, old, strlen(old));
   char id[48], e[16];
   for (int t = 0; t < FT_TYPES_MAX; t++) {
     snprintf(e, sizeof e, "t%03d", t);
@@ -365,14 +400,40 @@ static void test_format_respects_cap(void) {
     }
   }
   int len = 0;
-  char *b = fmt(s, &len);
-  CHECK(len <= FT_STORE_MAX_BYTES && len > FT_STORE_MAX_BYTES / 2);
-  CHECK((int)strlen(b) == len);
-  ft_store_t *t = ft_store_new();
-  CHECK(ft_store_parse(t, b, (size_t)len));
-  CHECK(ft_store_has_type(t, "t000") && !ft_store_has_type(t, "t127"));
-  free(b);
-  ft_store_free(t);
+  CHECK(ft_store_format(s, &len) == NULL);
+  CHECK(!ft_store_save(s));
+  size_t n = 0;
+  const char *f = sdfake_get(FT_STORE_PATH, &n);
+  CHECK(f && n == strlen(old) && memcmp(f, old, n) == 0);
+  ft_store_free(s);
+}
+
+static void test_load_recovers_interrupted_save(void) {
+  sdfake_reset();
+  umm_fake_fail(false);
+  const char *j = "{\"mp3\": {\"default\": \"com.x.tapedeck\", \"seen\": []}}\n";
+  sdfake_put(FT_STORE_PATH ".bak", j, strlen(j));
+  ft_store_t *s = ft_store_load();
+  CHECK(s != NULL);
+  CHECK_STR(ft_store_default(s, "mp3"), "com.x.tapedeck");
+  ft_store_free(s);
+}
+
+static void test_load_unreadable_is_null(void) {
+  sdfake_reset();
+  umm_fake_fail(false);
+  sdfake_put(FT_STORE_PATH, "{}", 2);
+  sdfake_fail_reads(true);
+  CHECK(ft_store_load() == NULL);
+  sdfake_fail_reads(false);
+  ft_store_t *s = ft_store_load();
+  CHECK(s != NULL);
+  ft_store_free(s);
+  sdfake_put(FT_STORE_PATH, "", 0);               // empty file: an empty store
+  sdfake_fail_reads(true);
+  s = ft_store_load();
+  CHECK(s != NULL);
+  sdfake_fail_reads(false);
   ft_store_free(s);
 }
 
@@ -437,7 +498,10 @@ int main(void) {
   test_store_new_out_of_memory();
   test_store_full_still_resolves();
   test_ids_pool_full_prunes_uninstalled();
-  test_format_respects_cap();
+  test_note_trims_seen_to_current_handlers();
+  test_format_over_cap_is_null();
+  test_load_recovers_interrupted_save();
+  test_load_unreadable_is_null();
   test_ext_of();
   test_kind_and_first_party();
   test_type_rows();

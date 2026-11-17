@@ -6,9 +6,9 @@
 // the default app and the apps already shown (seen) for it.  Everything here
 // is pure apart from ft_store_load / ft_store_save.
 //
-// The store is ONE umm block (about 10.8 KB: a pool of up to FT_IDS_MAX app
+// The store is ONE umm block (10,504 B: a pool of up to FT_IDS_MAX app
 // ids, and per type its default as a pool index and a bitmap of seen ids).
-// A ft_resolution_t is about 870 B (FT_ROWS_MAX rows): callers keep it off
+// A ft_resolution_t is 592 B (FT_ROWS_MAX rows): callers keep it off
 // small stacks.
 //
 // Resolution rules (see ft_resolve): the effective default of an extension is
@@ -26,7 +26,10 @@
 #define FT_IDS_MAX 96
 #define FT_ROWS_MAX 72
 #define FT_STORE_PATH "/system/file-types.json"
-#define FT_STORE_MAX_BYTES 16384
+// Handlers trim each type's seen list to the ids that still open it
+// (ft_note_handlers), so a store a scan produces stays under ~102 KB: 1040
+// handler/type pairs x 83 B + 128 types x 121 B.
+#define FT_STORE_MAX_BYTES 131072
 #define FT_RUN_SCRIPT_ID "builtin:run-script"
 #define FT_RUN_SCRIPT_NAME "Run script"
 
@@ -40,10 +43,13 @@ void ft_store_free(ft_store_t *s);
 // nor FT_RUN_SCRIPT_ID, are skipped; types and ids past the limits too.
 bool ft_store_parse(ft_store_t *s, const char *json, size_t len);
 // The file's bytes (umm buffer, NUL-terminated, *len without the NUL), types
-// sorted by extension, ids sorted.  Types that would take it past
-// FT_STORE_MAX_BYTES are left out.  NULL on no memory.
+// sorted by extension, ids sorted.  NULL on no memory, or (logged) when the
+// result would pass FT_STORE_MAX_BYTES: it is never cut short, so a save
+// then writes nothing and the card keeps its file.
 char *ft_store_format(const ft_store_t *s, int *len);
-ft_store_t *ft_store_load(void);     // missing / damaged / > FT_STORE_MAX_BYTES -> empty; NULL only on no memory
+// missing / empty / damaged / > FT_STORE_MAX_BYTES -> empty store; NULL on no
+// memory or a file that is there but unreadable (the caller must not save).
+ft_store_t *ft_store_load(void);
 bool ft_store_save(const ft_store_t *s);                  // sd_atomic_write(FT_STORE_PATH)
 bool ft_store_has_type(const ft_store_t *s, const char *ext);
 // "" for none.  The pointer lives until the store next changes.
@@ -59,10 +65,13 @@ const char *ft_kind_name(const char *ext);                // NULL when unknown
 bool ft_is_first_party(const char *id);
 
 // Spec 5.3, first sight: each extension some handler opens that has no entry gets
-// one, with every handler that opens it as seen and no default.  True if it changed.
+// one, with every handler that opens it as seen and no default.  Also, every
+// type's seen list is cut to the ids that are a handler of it now (stored
+// defaults stay), and pool ids nothing refers to are dropped.  True if it changed.
 bool ft_note_handlers(ft_store_t *s, const ft_handler_t *h, int n);
 
 typedef enum { FT_NONE, FT_USE, FT_ASK } ft_verdict_t;
+// is_new: the type has an entry and the handler is not in its seen list (the UI decides what to show).
 typedef struct { int handler; bool is_default; bool is_new; } ft_row_t;
 typedef struct {
     ft_verdict_t verdict;
