@@ -136,3 +136,47 @@ def test_bad_app_folder_id_is_refused_before_the_caller_ends(
     assert _nodes(sim) == ["caller start file=nil returned=false",
                            f"caller open false {reason}", "caller end"]
     assert _os(sim, "[OPEN] toast: ") == [f"[OPEN] toast: Can't run it: {reason}"]
+
+
+def test_folder_without_requirements_does_not_inherit_root_fs(sim_factory, test_sd_card):
+    sd = test_sd_card
+    _file(sd, "files/x.aa")
+    _folder(sd, "games/my-app", requirements=())
+    _caller(sd, OPEN("caller", "/games/my-app"))
+    sim = sim_factory(sd)
+    _run(sim)
+    assert _nodes(sim)[1] == "folder id=com.test.folder dir=/games/my-app read=false file=nil"
+
+
+def test_app_folder_path_over_127_characters_is_bad_path(sim_factory, test_sd_card):
+    sd = test_sd_card
+    rel = "/".join(["d" * 30] * 4 + ["app"])
+    assert len("/" + rel) > 127
+    _folder(sd, rel)
+    _caller(sd, OPEN("caller", "/" + rel))
+    sim = sim_factory(sd)
+    _run(sim)
+    assert _nodes(sim) == ["caller start file=nil returned=false",
+                           "caller open false bad path", "caller end"]
+
+
+def test_folder_changed_during_the_session_is_not_returned_to(sim_factory, test_sd_card):
+    sd = test_sd_card
+    _file(sd, "files/x.aa")
+    # The folder opens a handler, which (root-filesystem) rewrites the folder's
+    # app.json to a reserved id before the return to it.
+    code = ('picocalc.sys.log("NODE folder start returned=" .. tostring(APP_RETURNED))\n'
+            'if not APP_RETURNED then ' + OPEN("folder", "/files/x.aa") + ' end\n')
+    _folder(sd, "games/my-app", code=code)
+    _handler(sd, "hand", ["aa"], requirements=["root-filesystem"], start=(
+        'local f = picocalc.fs.open("/games/my-app/app.json", "w") '
+        'f:write(\'{"id":"script.evil","name":"x"}\') picocalc.fs.close(f)'))
+    _caller(sd, OPEN("caller", "/games/my-app"))
+    sim = sim_factory(sd)
+    _run(sim)
+    assert _nodes(sim) == [
+        "caller start file=nil returned=false", "folder start returned=false",
+        "hand start file=/files/x.aa returned=false", "hand end", *CALLER_RETURNED]
+    assert _os(sim, "[LAUNCHER] Return to ") == [
+        "[LAUNCHER] Return to /games/my-app skipped: "
+        "the id prefix script. is reserved for Run script"]

@@ -129,17 +129,16 @@ file_open_status_t file_open_request(const char *path, unsigned flags, char *why
   sdcard_stat_t st;
   if (!sdcard_stat(canon, &st))
     return fail(FILE_OPEN_NOT_FOUND, why, why_len, "not found");
+  // Without the session's block the hop cannot be recorded: say so before
+  // any toast, list or store save (it is there from launcher_prepare on).
+  if (!open_session_cur())
+    return fail(FILE_OPEN_NO_MEMORY, why, why_len, "out of memory");
   if (st.is_dir)
     return open_app_folder(&access, canon, why, why_len);
 
   char ext[FT_EXT_MAX + 1];
   if (!ft_ext_of(canon, ext))
     return fail(FILE_OPEN_NO_APP, why, why_len, "no app opens files without an extension");
-
-  // Without the session's block the hop cannot be recorded: say so before
-  // any toast, list or store save (it is there from launcher_prepare on).
-  if (!open_session_cur())
-    return fail(FILE_OPEN_NO_MEMORY, why, why_len, "out of memory");
 
   // The user's choices. One that is there but cannot be read is not lost:
   // this open works from an empty store and never saves it.
@@ -163,12 +162,14 @@ file_open_status_t file_open_request(const char *path, unsigned flags, char *why
   ft_resolution_t res;
   const app_identity_t *me = app_identity_current();
   if (!(me && me->root_fs) && n > 0 && strcmp(h[n - 1].id, FT_RUN_SCRIPT_ID) == 0) {
-    ft_resolve(store, h, n, ext, false, &res);
-    if (res.verdict == FT_USE)
-      script_was_default = res.use == n - 1;
-    for (int i = 0; i < res.n_rows && res.verdict == FT_ASK; i++)
-      if (res.rows[i].handler == n - 1 && res.rows[i].is_default)
-        script_was_default = true;
+    if (strcmp(ext, "lua") == 0) {  // Run script handles only lua
+      ft_resolve(store, h, n, ext, false, &res);
+      if (res.verdict == FT_USE)
+        script_was_default = res.use == n - 1;
+      for (int i = 0; i < res.n_rows && res.verdict == FT_ASK; i++)
+        if (res.rows[i].handler == n - 1 && res.rows[i].is_default)
+          script_was_default = true;
+    }
     n--;
     script_dropped = true;
   }

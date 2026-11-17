@@ -46,8 +46,9 @@ int launcher_handlers(ft_handler_t *out, int max);
 // Is `canon` (canonical) a folder holding app.json and main.lua or main.elf
 // (spec 6.3)? Then `id` gets the id app_manifest_parse reads from it (not yet
 // checked: app_manifest_id_valid / _reserved are the caller's). Touches no
-// launcher slot: the caller may be an app the session runs. Uses one umm block
-// for the length of the call.
+// launcher slot: the caller may be an app the session runs. Holds two umm
+// blocks (the app.json buffer and a temporary app entry) for the length of
+// the call.
 bool launcher_app_folder_id(const char *canon, char *id, size_t n);
 
 // A listed app's directory ("/apps/<dir>") by id, or NULL.

@@ -156,13 +156,17 @@ Opens a file in the app that opens its type, perhaps asking with the "Open withâ
 
 | `reason` | When |
 |----------|------|
-| `"bad path"` | Not an absolute path, `/` itself, longer than 191 bytes, or with a `.` or `..` component, a name ending in `.` or a space, a control character (an embedded NUL too) or one of `"*:<>?\|`. The path is canonicalised first, so `\` and repeated or trailing `/` are fine. A `.lua` file that would run with Run script is also refused when its file name is over 63 characters or its folder over 127 (an editor still opens it) |
+| `"bad path"` | Not an absolute path, `/` itself, longer than 191 bytes, or with a `.` or `..` component, a name ending in `.` or a space, a control character (an embedded NUL too) or one of `"*:<>?\|`. The path is canonicalised first, so `\` and repeated or trailing `/` are fine. A `.lua` file that would run with Run script is also refused when its file name is over 63 characters or its folder over 127 (an editor still opens it); so is an [app folder](Opening-Files.md#app-folders) whose path is over 127 characters |
 | `"permission denied"` | Your app could not read the path itself (checked before anything else, so it says nothing about the file) |
 | `"not found"` | No such file |
 | `"not a file"` | The path is a folder that is not an [app folder](Opening-Files.md#app-folders) |
 | `"no app opens .<ext> files"` | No installed app opens the type; a toast also says so and points to the App Store |
 | `"no app opens files without an extension"` | The file name has no extension, or one that is not 1-8 characters of letters, digits, `_` and `-` (upper case is folded and accepted: `.MP3` is `mp3`) |
 | `"cancelled"` | The player pressed Esc (or the system menu key) at "Open withâ€¦" |
+| `"opening an app folder needs root-filesystem"` | The path is an [app folder](Opening-Files.md#app-folders) and your app has no `root-filesystem` |
+| `"an installed app already has the id <id>"` | The app folder's id is a listed app's at another path (a toast also says so); the next row is the `script.<name>` case of the same rule |
+| `"invalid app id in app.json"` | The app folder's `id` is not 1-79 of A-Z a-z 0-9 . _ - (a toast also says so) |
+| `"the id prefix script. is reserved for Run script"` | The app folder's `id` starts with `script.` (a toast also says so) |
 | `"an installed app already has the id script.<name>"` | A `.lua` file would run as [Run script](Opening-Files.md#lua-files-run-script), but a listed app has that id (it would share its data folder); a toast also says so |
 | `"running a script needs root-filesystem"` | A `.lua` file, a caller without `root-filesystem`, and no other app opens `lua` files (Run script is only for callers with `root-filesystem`) |
 | `"out of memory"` | The firmware had no memory for the choice or the open |

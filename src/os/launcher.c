@@ -1153,12 +1153,26 @@ static bool run_session(app_entry_t *first, int idx, const char *file) {
       build_category_indices();
     }
     app_entry_t *app = session_load(cur);
-    if (!app) {
+    // An app folder (not a listed app's, nor a hidden one) was checked when it
+    // was opened; its app.json may have changed since (a handler with
+    // root-filesystem, or one that planted it). Check again, on every load.
+    const char *refused = NULL;
+    if (app && !app->is_script && strncmp(app->path, "/apps/.", 7) != 0 &&
+        listed_index(app->path) < 0) {
+      const char *other;
+      if (!app_manifest_id_valid(app->id))
+        refused = APP_ID_INVALID_REASON;
+      else if (app_manifest_id_reserved(app->id))
+        refused = APP_ID_RESERVED_REASON;
+      else if ((other = launcher_app_path(app->id)) != NULL && strcmp(other, app->path) != 0)
+        refused = "an installed app has its id";
+    }
+    if (!app || refused) {
       // Opened: back to the app that asked. Returned to: the next one down.
       if (returning)
-        SESSION_LOG("Return to %s skipped: not found", cur->path);
+        SESSION_LOG("Return to %s skipped: %s", cur->path, refused ? refused : "not found");
       else
-        SESSION_LOG("Open of %s skipped: not found", cur->path);
+        SESSION_LOG("Open of %s skipped: %s", cur->path, refused ? refused : "not found");
       continue;
     }
     if (returning)
