@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import io
 import re
+import time
 
 import pytest
 
@@ -115,3 +116,90 @@ def test_trip_legs_fit_the_budget(target, tmp_path):
     assert return_leg["firmware"] <= FIRMWARE_MS
     assert open_leg["total"] <= BUDGET_MS
     assert return_leg["total"] <= BUDGET_MS
+
+
+# The real trip, through sys.open. The caller (hidden, root filesystem) draws
+# its panels; on the way back (APP_RETURNED) it logs `TRIP back` after its
+# first flush and ends. The handler (listed, opens .trip) decodes APP_FILE:
+# image.load reads the format from the file's bytes, not its name.
+REAL_CALLER = """
+local sys, d, fs = picocalc.sys, picocalc.display, picocalc.fs
+local names = fs.listDir("/apps") or {}
+d.clear(0)
+for i = 1, math.min(#names, 22) do
+  d.drawText(4, 4 + i * 12, names[i].name, 0xFFFF, 0)
+  d.drawText(164, 4 + i * 12, names[i].name, 0xFFFF, 0)
+end
+d.flush()
+if APP_RETURNED then
+  sys.log("TRIP back " .. sys.getTimeMs())
+else
+  sys.log("TRIP open " .. sys.getTimeMs())
+  sys.open(APP_DIR .. "/pic.trip")
+end
+"""
+
+REAL_HANDLER = """
+local sys, d = picocalc.sys, picocalc.display
+local img = picocalc.graphics.image.load(APP_FILE)
+d.clear(0)
+img:draw(0, 40)
+d.flush()
+sys.log("TRIP frame " .. sys.getTimeMs())
+sys.log("TRIP exit " .. sys.getTimeMs())
+"""
+
+REAL_CALLER_NAME = "trip_open_caller"      # /apps/.test: wiped by the session
+REAL_HANDLER_NAME = "trip_open_handler"    # /apps: removed by the test itself
+
+
+def _exits(target, name: str, since: int) -> int:
+    rx = re.compile(_exited(name))
+    return sum(1 for ln in target.get_log_lines(since) if rx.search(ln))
+
+
+def _real_trip(target) -> dict:
+    """One trip: a bare `launch` (so the harness's own reads are not timed),
+    then wait for the caller's second exit, after `TRIP back`."""
+    target.ensure_launcher()
+    since = target.log_cursor()
+    target.command(f"launch .test/{REAL_CALLER_NAME}", timeout=10.0)
+    t = {k: _ms(target.wait_for_log(rf"TRIP {k} \d+", timeout=30, since=since))
+         for k in ("open", "frame", "exit", "back")}
+    deadline = time.monotonic() + 30
+    while _exits(target, REAL_CALLER_NAME, since) < 2:
+        if time.monotonic() > deadline:
+            raise TimeoutError("the caller did not exit after coming back")
+        time.sleep(0.05)
+    t["launcher"] = [ln for ln in target.get_log_lines(since) if "[LAUNCHER]" in ln]
+    return t
+
+
+def test_open_and_return_fit_the_budget(target, tmp_path):
+    jpeg = _jpeg(tmp_path / "p.jpg")
+    # The handler is listed: staging it may reboot the device (the launcher's
+    # cache must learn its `opens`); ensure_launcher waits for the launcher.
+    target.stage_lua_app(REAL_HANDLER_NAME, REAL_HANDLER, hidden=False,
+                         opens=["trip"])
+    try:
+        target.stage_lua_app(REAL_CALLER_NAME, REAL_CALLER,
+                             requirements=["root-filesystem"],
+                             files={"pic.trip": jpeg})
+        target.ensure_launcher()
+        _real_trip(target)                           # untimed warm-up
+        t = _real_trip(target)
+        open_ms = t["frame"] - t["open"]
+        back_ms = t["back"] - t["exit"]
+        for ln in t["launcher"]:
+            print(ln)
+        print(f"open {open_ms} ms, return {back_ms} ms (budget {BUDGET_MS})")
+        assert open_ms <= BUDGET_MS
+        assert back_ms <= BUDGET_MS
+    finally:
+        # Only the one folder this test staged in /apps; the caller goes with
+        # /apps/.test at the session's end.
+        try:
+            target.ensure_launcher()
+            target.delete_file(f"/apps/{REAL_HANDLER_NAME}")
+        except Exception as e:
+            print(f"could not remove /apps/{REAL_HANDLER_NAME}: {e}")
