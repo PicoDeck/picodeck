@@ -14,13 +14,14 @@ net.picodeck. and com.picocalc.: every com.test. fixture here).
 """
 
 import json
-import re
 import time
+from pathlib import Path
 
 import pytest
 
 from helpers import stage_lua_app
 from hw_target import SimTarget
+from test_menu_key_hold import hold_shim  # noqa: F401 (a fixture)
 
 pytestmark = [pytest.mark.timeout(120),
               pytest.mark.sd(fixtures=[], reserve=6)]
@@ -84,9 +85,11 @@ def _run(sim, name="caller", timeout=30):
 
 
 def _at_list(sim, timeout=20):
-    """Wait for the "Open with..." list and return its log line."""
-    text = sim.wait_for_log(r"^\[OPEN\] list ", timeout=timeout, src="os")
-    time.sleep(0.3)  # the modal is drawn and reading keys
+    """Wait for the "Open with..." list to be up and reading keys (it logs
+    `[OPEN] list shown` once drawn with the keyboard taken, so no key sent
+    after it is dropped by its entry) and return its `[OPEN] list .<ext>` line."""
+    text = sim.wait_for_log(r"^\[OPEN\] list \.", timeout=timeout, src="os")
+    sim.wait_for_log(r"^\[OPEN\] list shown$", timeout=timeout, src="os")
     return text
 
 
@@ -156,15 +159,20 @@ def test_no_handler_says_so(sim_factory, test_sd_card):
     _run(sim)
     assert _nodes(sim) == ["caller start file=nil returned=false",
                            "caller open false no app opens .zz files", "caller end"]
+    assert _os(sim, "[OPEN] toast: ") == [
+        "[OPEN] toast: No app opens .zz files. The App Store may have one."]
 
 
 def test_caller_cannot_hand_over_what_it_cannot_read(sim_factory, test_sd_card):
     sd = test_sd_card; _file(sd, "data/com.test.other/k.aa")
-    _caller(sd, OPEN("caller", "/data/com.test.other/k.aa"), requirements=())
+    # A file there and one that is not read the same: the caller learns nothing.
+    _caller(sd, OPEN("caller", "/data/com.test.other/k.aa") + "\n" +
+            OPEN("caller", "/data/com.test.other/none.aa"), requirements=())
     _handler(sd, "hand_a", ["aa"])
     sim = sim_factory(sd)
     _run(sim)
     assert _nodes(sim) == ["caller start file=nil returned=false",
+                           "caller open false permission denied",
                            "caller open false permission denied", "caller end"]
 
 
@@ -260,7 +268,7 @@ def test_store_default_used(sim_factory, test_sd_card):
     assert _nodes(sim) == ["caller start file=nil returned=false",
                            "hand_b start file=/files/x.aa returned=false", "hand_b end",
                            *CALLER_RETURNED]
-    assert _os(sim, "[OPEN] list ") == []
+    assert _os(sim, "[OPEN] list .") == []
     assert _os(sim, "[OPEN] .aa -> ") == ["[OPEN] .aa -> com.test.hand_b"]
 
 
@@ -281,7 +289,7 @@ def test_several_handlers_ask_and_always_saves_default(sim_factory, test_sd_card
     assert _store(sd)["aa"]["default"] == "com.test.hand_b"
     sim.clear_log()
     _run(sim)
-    assert _os(sim, "[OPEN] list ") == []
+    assert _os(sim, "[OPEN] list .") == []
     assert _nodes(sim)[1] == "hand_b start file=/files/x.aa returned=false"
 
 
@@ -320,7 +328,7 @@ def test_ask_once_for_a_new_handler(sim_factory, test_sd_card):
                            "caller open false cancelled",
                            "hand_a start file=/files/x.aa returned=false", "hand_a end",
                            *CALLER_RETURNED]
-    assert len(_os(sim, "[OPEN] list ")) == 1
+    assert len(_os(sim, "[OPEN] list .")) == 1
     store = _store(sd)["aa"]
     assert store["default"] == "com.test.hand_a"
     assert store["seen"] == ["com.test.hand_a", "com.test.hand_c"]
@@ -369,3 +377,94 @@ def test_open_from_a_menu_item(sim_factory, test_sd_card):
     assert _nodes(sim) == ["caller start file=nil returned=false", "caller ready",
                            "hand_a start file=/files/x.aa returned=false", "hand_a end",
                            *CALLER_RETURNED]
+
+
+# ── Held keys and sessions that do not end ──────────────────────────────────
+
+
+@pytest.fixture
+def host_enter(hold_shim, monkeypatch):  # noqa: F811
+    """The shim holds the host's Enter for 2 s, repeating as a desktop does
+    (list this before the simulator)."""
+    monkeypatch.setenv("KEYHOLD_SYM", "13")  # SDLK_RETURN
+    monkeypatch.setenv("KEYHOLD_MS", "2000")
+    return hold_shim
+
+
+def test_held_enter_does_not_answer_the_list(host_enter, sim_factory, test_sd_card):
+    """The list is opened by an Enter (the File Manager's). Held, Enter repeats
+    as fresh presses, each with a '\\n': without the hiding at the list's entry
+    they answered it (with "Always use" ticked, saving row 0 as the default)."""
+    sd = test_sd_card; _file(sd, "files/x.aa")
+    _caller(sd, 'local input = picocalc.input\n'
+                'picocalc.sys.log("NODE caller ready")\n'
+                'while true do\n'
+                '  input.update()\n'
+                '  if input.getButtonsPressed() & input.BTN_ENTER ~= 0 then break end\n'
+                '  picocalc.sys.sleep(10)\n'
+                'end\n' + OPEN("caller", "/files/x.aa"))
+    _handler(sd, "hand_a", ["aa"])
+    _handler(sd, "hand_b", ["aa"])
+    sim = sim_factory(sd)
+    sim.launch_app("caller")
+    sim.wait_for_log(r"^NODE caller ready$", timeout=20, src="lua")
+    host_enter.write_text("go")          # Enter goes down: the caller opens the list
+    _at_list(sim)
+    up = Path(str(host_enter) + ".up")
+    deadline = time.monotonic() + 10
+    while not up.exists():
+        assert time.monotonic() < deadline, "the held Enter never came up"
+        time.sleep(0.05)
+    time.sleep(0.3)                      # past the repeats and the release
+    assert not [n for n in _nodes(sim) if n.startswith("hand_")], \
+        "the held Enter's repeats answered the list"
+    sim.keypress("esc")                  # the list is still up, and takes a key
+    sim.wait_for_exit(timeout=30)
+    assert _nodes(sim) == ["caller start file=nil returned=false", "caller ready",
+                           "caller open false cancelled", "caller end"]
+    assert _store(sd)["aa"]["default"] == ""
+
+
+def _cycling(sd):
+    """A handler that opens its own file at every start, returned or not."""
+    _file(sd, "files/x.aa")
+    _caller(sd, OPEN("caller", "/files/x.aa"))
+    again = OPEN("hand_a", "/files/x.aa")
+    stage_lua_app(sd, "hand_a", node("hand_a", start=again, back=again),
+                  hidden=False, opens=["aa"])
+
+
+def test_apps_that_keep_opening_each_other_are_stopped(sim_factory, test_sd_card):
+    sd = test_sd_card
+    _cycling(sd)
+    sim = sim_factory(sd)
+    out = _run(sim)
+    assert out["result"] == "load_failed" and "kept opening" in (out["error"] or ""), out
+    # The caller's open and seven of hand_a's, each at once: the eighth ends it.
+    assert _nodes(sim) == (["caller start file=nil returned=false"] +
+                           ["hand_a start file=/files/x.aa returned=false"] * 7)
+    assert _os(sim, "[LAUNCHER] Session ended: ") == [
+        "[LAUNCHER] Session ended: apps kept opening each other"]
+    assert SimTarget(sim).status()["app"] == "launcher"
+    log = (sd / "system" / "error.log").read_text()
+    assert "apps kept opening each other" in log and "hand_a" in log
+    # The launcher took over: the same caller runs again, from a fresh session.
+    sim.clear_log()
+    _run(sim)
+    assert _os(sim, "[LAUNCHER] Session ended: ") == [
+        "[LAUNCHER] Session ended: apps kept opening each other"]
+
+
+def test_menu_key_ends_a_session_that_keeps_opening(sim_factory, test_sd_card):
+    sd = test_sd_card
+    _cycling(sd)
+    sim = sim_factory(sd)
+    sim.launch_app("caller")
+    sim.wait_for_log(r"^\[LAUNCHER\] Opening ", timeout=20, src="os")
+    sim.keypress("f10")                  # latched until the next hop's start
+    sim.wait_for_exit(timeout=30)
+    assert _os(sim, "[LAUNCHER] Session ended: ") == [
+        "[LAUNCHER] Session ended: menu key"]
+    starts = [n for n in _nodes(sim) if n.startswith("hand_a start")]
+    assert 1 <= len(starts) < 7
+    assert SimTarget(sim).status()["app"] == "launcher"

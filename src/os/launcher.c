@@ -1008,6 +1008,21 @@ static bool run_app_entry(app_entry_t *app, int idx) {
 // no sys.open is exactly what it was. It runs on the 4 KB main stack: its
 // hops live in the session's umm block (open_session_cur/next), never here,
 // and the app is SESSION_SLOT.
+//
+// Two things end a session early, back to the launcher. The menu key pressed
+// between two apps (the player's way out of a chain). And apps that keep
+// opening each other at once: an app that calls sys.open at every start asks
+// before its first service pass, so not even the system menu can open, and
+// the chain would never end. SESSION_FAST_MAX requests in a row each made
+// within SESSION_FAST_MS of its app's start stop it, with the launcher's
+// refusal screen and an error.log entry. Only a slower request resets the
+// count: a return makes none, so caller -> handler -> caller ... counts too.
+// A person choosing files is slower than that; a File Manager session is
+// otherwise unbounded.
+#define SESSION_FAST_MS 2000u
+#define SESSION_FAST_MAX 8
+_Static_assert(SESSION_FAST_MAX == 8 && SESSION_FAST_MS == 2000u,
+               "session_stop_looping's notice names these numbers");
 
 // A session line, to the serial console and the simulator's test log.
 #define SESSION_LOG(fmt, ...)                                                  \
@@ -1039,6 +1054,24 @@ static app_entry_t *session_load(open_hop_t *hop) {
   return ok ? app : NULL;
 }
 
+// Ends the session at once: no pending open, no returns, and no file left for
+// a later launch.
+static void session_end(void) {
+  open_session_reset();
+  app_identity_set_next_launch(NULL, false);
+}
+
+// The guard's notice (the launcher draws no toasts: one would show only in the
+// next app) and its error.log entry, as for a refused launch. `app` asked last.
+static void __attribute__((noinline)) session_stop_looping(const app_entry_t *app) {
+  char heap[96];
+  crashlog_describe_heap(heap, sizeof(heap));
+  launcher_refuse(app, "Stopped: apps kept opening each other",
+                  "apps kept opening each other",
+                  "8 opens in a row, each within 2 s of its app's start", heap,
+                  "Back to the launcher.");
+}
+
 // Runs `first` (a listed entry, or HIDDEN_SLOT; idx as for run_app_entry)
 // with `file` (canonical, or NULL), then the session it starts. Returns how
 // `first` ran.
@@ -1056,9 +1089,32 @@ static bool run_session(app_entry_t *first, int idx, const char *file) {
   bool ok = run_app_entry(first, idx);
 
   // No session block: a plain launch (sys.open says out of memory).
+  int fast = 0;  // requests in a row made within SESSION_FAST_MS of their app's start
   while (cur && next) {
+    // Nothing to run: the launcher, as for any launch (its loop opens the
+    // system menu for a press made as the app ended, as it always did).
+    if (!open_session_pending() && open_session_depth() == 0)
+      break;
+    // The menu key between two apps ends the session. Nothing polls between
+    // hops, so poll here, before the next runner's kbd_hide_held.
+    kbd_poll();
+    if (kbd_consume_menu_press()) {
+      session_end();
+      SESSION_LOG("Session ended: %s", "menu key");
+      break;
+    }
     bool returning;
     if (open_session_take_request(next)) {
+      if (open_session_request_ms() >= SESSION_FAST_MS) {
+        fast = 0;
+      } else if (++fast >= SESSION_FAST_MAX) {
+        session_end();
+        SESSION_LOG("Session ended: %s", "apps kept opening each other");
+        // The app that asked last is SESSION_SLOT's: only the first request
+        // comes from `first`.
+        session_stop_looping(&s_apps[SESSION_SLOT]);
+        break;
+      }
       open_session_push_return(cur);
       returning = false;
     } else if (open_session_pop_return(next)) {

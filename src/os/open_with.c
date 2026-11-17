@@ -1,5 +1,6 @@
 #include "open_with.h"
 #include "lua_psram_alloc.h"
+#include "sim_hooks.h"
 #include "../drivers/display.h"
 #include "../drivers/keyboard.h"
 #include "../dev_commands.h"
@@ -179,16 +180,27 @@ static int open_with_loop(open_with_view_t *v) {
   int sel = (v->selected >= 0 && v->selected < n) ? v->selected : 0;
   int scroll = sel >= visible ? sel - visible + 1 : 0;
 
-  // Start from a clean keyboard: what was typed at the app is not an answer.
-  kbd_clear_state();
+  // Start from a clean keyboard, and hide what is down now until it is
+  // released: the list is often opened by an Enter (the File Manager's), and
+  // a held Enter repeats as fresh presses with a '\n' each (the STM32), which
+  // would answer it, with "Always use" ticked saving row 0 as the default.
+  // kbd_clear_state alone forgets that the key is down (as menu_loop, #60).
+  kbd_hide_held();
   kbd_consume_menu_press();  // a stale press was not made here
 
-  bool redraw = true;
+  bool redraw = true, shown = false;
   while (true) {
     if (redraw) {
       ow_draw(v, sel, scroll);
       display_flush();
       redraw = false;
+    }
+    if (!shown) {
+      // Drawn, and the keyboard taken: a key from now on is an answer (the
+      // E2E tests wait for this line before they press one).
+      shown = true;
+      printf("[OPEN] list shown\n");
+      sim_log_os("[OPEN] list shown");
     }
 
     kbd_poll();

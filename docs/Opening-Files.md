@@ -76,6 +76,10 @@ With "Always use" ticked, the app you pick becomes the type's default.
 
 The firmware keeps a list of the apps to return to, 4 deep, in RAM only: after a reboot or a firmware crash you land in the launcher. An opened app can open further files; each step adds one entry, and when the list is full the oldest is dropped. If an app in the list has been removed meanwhile, the next one down is used, and the launcher is always at the bottom.
 
+Two things end a chain early and go straight back to the launcher:
+- **The system menu key**, pressed while one app hands over to the next.
+- **Apps that keep opening each other**: 8 opens in a row, each made within 2 seconds of its app's start (an app that calls `sys.open` as soon as it starts, every time). The firmware shows "Stopped: apps kept opening each other" and records it in `/system/error.log`. Open files in answer to the player, not unconditionally at start.
+
 An app returned to is started afresh (a new Lua state, as at any launch) with:
 
 | Global | Value |

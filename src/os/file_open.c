@@ -85,6 +85,11 @@ file_open_status_t file_open_request(const char *path, unsigned flags, char *why
   if (!ft_ext_of(canon, ext))
     return fail(FILE_OPEN_NO_APP, why, why_len, "no app opens files without an extension");
 
+  // Without the session's block the hop cannot be recorded: say so before
+  // any toast, list or store save (it is there from launcher_prepare on).
+  if (!open_session_cur())
+    return fail(FILE_OPEN_NO_MEMORY, why, why_len, "out of memory");
+
   // The user's choices. One that is there but cannot be read is not lost:
   // this open works from an empty store and never saves it.
   ft_store_t *store = ft_store_load();
@@ -106,9 +111,9 @@ file_open_status_t file_open_request(const char *path, unsigned flags, char *why
     char msg[64];
     snprintf(msg, sizeof(msg), "No app opens .%s files. The App Store may have one.", ext);
     toast_push(msg, TOAST_STYLE_INFO);
+    open_log("[OPEN] toast: %s", msg);  // the tests' view of the toast
     char reason[48];
     snprintf(reason, sizeof(reason), "no app opens .%s files", ext);
-    open_log("[OPEN] .%s: no app", ext);
     return fail(FILE_OPEN_NO_APP, why, why_len, reason);
   }
   if (res.verdict == FT_USE) {
@@ -164,7 +169,9 @@ file_open_status_t file_open_request(const char *path, unsigned flags, char *why
   }
   open_log("[OPEN] .%s -> %s", ext, id);
   ft_store_free(store);  // h[] points into the launcher's table, not the store
-  if (!open_session_set_request(&hop))
+  // With how long after its app's start it was made: the session stops apps
+  // that keep opening each other at once (launcher.c, run_session).
+  if (!open_session_set_request_after(&hop, launcher_get_app_uptime_ms()))
     return fail(FILE_OPEN_NO_MEMORY, why, why_len, "out of memory");
   return FILE_OPEN_OK;
 }

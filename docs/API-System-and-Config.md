@@ -161,7 +161,7 @@ Opens a file in the app that opens its type, perhaps asking with the "Open withâ
 | `"not found"` | No such file |
 | `"not a file"` | The path is a folder |
 | `"no app opens .<ext> files"` | No installed app opens the type; a toast also says so and points to the App Store |
-| `"no app opens files without an extension"` | The file name has no extension (or one longer than 8 characters, or of other characters than `a-z 0-9 _ -`) |
+| `"no app opens files without an extension"` | The file name has no extension, or one that is not 1-8 characters of letters, digits, `_` and `-` (upper case is folded and accepted: `.MP3` is `mp3`) |
 | `"cancelled"` | The player pressed Esc (or the system menu key) at "Open withâ€¦" |
 | `"out of memory"` | The firmware had no memory for the choice or the open |
 

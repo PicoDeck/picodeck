@@ -7,6 +7,9 @@
 // while it is up (the app's both come back), a clean keyboard and a stale
 // menu press dropped at entry, the menu key and a dev `exit` cancel, and
 // what is down on the way out stays hidden from the app (kbd_hide_held).
+// What is down at entry stays hidden too, until released, as in the system
+// menu: a held Enter's repeats are fresh presses and would answer the list.
+// Once drawn with the keyboard taken it logs `[OPEN] list shown`.
 // The screen behind it: both framebuffers are saved into one 400 KB umm
 // block when the heap's largest block leaves at least 64 KB beyond it, and
 // put back on a cancel (-1); without the block nothing is saved.

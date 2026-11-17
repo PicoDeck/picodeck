@@ -24,7 +24,9 @@ static void test_init_out_of_memory(void) {
   CHECK(open_session_cur() == NULL);
   open_hop_t x = hop("/apps/x");
   CHECK(!open_session_set_request(&x));
+  CHECK(!open_session_set_request_after(&x, 5));
   CHECK(!open_session_pending());
+  CHECK_EQ_INT((int)open_session_request_ms(), 0);
   umm_fake_fail(false);
   CHECK(open_session_init());
   CHECK(open_session_init());  // idempotent
@@ -61,6 +63,23 @@ static void test_request_is_taken_once(void) {
   CHECK(open_session_take_request(&o)); CHECK_STR(o.path, "/apps/y");
   CHECK(!open_session_pending());
   CHECK(!open_session_take_request(&o));
+}
+
+// The request's age travels with it, and outlives the take (the session
+// loop reads it after taking the hop).
+static void test_request_age(void) {
+  open_session_reset();
+  open_hop_t x = hop("/apps/x"), o;
+  CHECK(open_session_set_request_after(&x, 2500));
+  CHECK_EQ_INT((int)open_session_request_ms(), 2500);
+  CHECK(open_session_take_request(&o));
+  CHECK_EQ_INT((int)open_session_request_ms(), 2500);
+  CHECK(open_session_set_request(&x));  // plain: "at once"
+  CHECK_EQ_INT((int)open_session_request_ms(), 0);
+  CHECK(open_session_set_request_after(&x, 1999));
+  CHECK(open_session_set_request_after(&x, 40));  // replaces, age too
+  CHECK(open_session_take_request(&o));
+  CHECK_EQ_INT((int)open_session_request_ms(), 40);
 }
 
 static void test_reset_clears_both(void) {
@@ -128,6 +147,7 @@ int main(void) {
   test_return_list_is_newest_first();
   test_return_list_drops_the_oldest();
   test_request_is_taken_once();
+  test_request_age();
   test_reset_clears_both();
   test_scratch_hops();
   test_canon();
