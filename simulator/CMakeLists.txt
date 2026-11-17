@@ -382,6 +382,8 @@ set(PICODECK_CORE_SOURCES
     ${PICODECK_ROOT}/src/os/app_identity.c
     ${PICODECK_ROOT}/src/os/app_manifest.c
     ${PICODECK_ROOT}/src/os/file_types.c
+    ${PICODECK_ROOT}/src/os/file_open.c
+    ${PICODECK_ROOT}/src/os/open_with.c
     ${PICODECK_ROOT}/src/os/lua_bridge.c
     ${PICODECK_ROOT}/src/os/lua_bridge_display.c
     ${PICODECK_ROOT}/src/os/lua_bridge_input.c

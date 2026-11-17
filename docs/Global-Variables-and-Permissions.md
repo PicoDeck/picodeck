@@ -13,7 +13,7 @@ These variables are automatically set when your app is launched:
 | `APP_ID` | string | Reverse-DNS app identifier from `app.json`, folded to lower case (e.g., `"net.picodeck.hello"`) |
 | `APP_REQUIREMENTS` | table | Declared requirements as boolean fields (see [App Requirements](#app-requirements)) |
 | `APP_FILE` | string or nil | The absolute path of the file the app was opened with, or `nil` when it was launched plainly (see [Opened files](#opened-files)) |
-| `APP_RETURNED` | boolean | Always set; `false` for now |
+| `APP_RETURNED` | boolean | `true` when the app was started again after an app it opened a file in ended (see [Opening Files](Opening-Files.md#returning)), else `false` |
 
 These globals are **copies for your convenience**. The OS enforces the sandbox
 and the per-app stores from its own record of the running app, so changing

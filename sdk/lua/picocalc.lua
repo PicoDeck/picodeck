@@ -40,6 +40,17 @@ APP_ID = ""
 ---@type { root_filesystem: boolean, http: boolean, audio: boolean }
 APP_REQUIREMENTS = {}
 
+---The canonical absolute path of the file the app was opened with
+---(`picocalc.sys.open`, or the dev `launch-file`), or nil when it was launched
+---plainly. The app may read the file's folder and write the file.
+---@type string|nil
+APP_FILE = nil
+
+---True when the app was started again after an app it opened a file in ended
+---(`picocalc.sys.open`): restore your place. False otherwise.
+---@type boolean
+APP_RETURNED = false
+
 ---Load a Lua module that ships with your app, once, and return its first result
 ---(`true` if it returns nothing). PicoDeck's own: sandboxed and text-only, with
 ---no `package` table. `"src.physics"` is searched as `APP_DIR .. "/src/physics.lua"`,
@@ -571,6 +582,20 @@ function picocalc.sys.sleep(ms) end
 ---it again. No code of yours runs at exit except `__gc` handlers: a `__close`
 ---handler does not finish.
 function picocalc.sys.exit() end
+
+---Open a file in the app that opens its type, perhaps asking with "Open
+---with…" (`opts.ask = true` always asks, with "Always use" unticked). When an
+---app is chosen it does not return: this app ends as at `exit()` (save your
+---place first), the chosen app runs with `APP_FILE`, then this app is started
+---again with `APP_RETURNED = true`. Otherwise it returns `false` and a reason:
+---"bad path", "permission denied" (the file must be one this app could read),
+---"not found", "not a file", "no app opens .<ext> files", "no app opens files
+---without an extension", "cancelled" or "out of memory".
+---@param path string
+---@param opts? { ask: boolean }
+---@return boolean ok
+---@return string reason
+function picocalc.sys.open(path, opts) end
 
 ---Reboot the device via the watchdog timer. Never returns. In the simulator the
 ---app ends and the launcher takes over.

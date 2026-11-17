@@ -175,7 +175,7 @@ def app_rel_dir(name: str, hidden: bool = True) -> str:
 
 def stage_lua_app(sd: Path, name: str, code: str, requirements=(),
                   id: Optional[str] = None, files: Optional[dict] = None,
-                  hidden: bool = True) -> Path:
+                  hidden: bool = True, opens=None) -> Path:
     """Write /apps/.test/<name>/{app.json,main.lua} onto the SD card `sd`
     (hidden=False: /apps/<name>, for a test that needs the launcher to list
     the app: those count against MAX_APPS).
@@ -183,7 +183,8 @@ def stage_lua_app(sd: Path, name: str, code: str, requirements=(),
     A hidden app never reaches the launcher's list or its MAX_APPS table:
     launch reads it fresh. A listed one is picked up by the rescan launch_app
     does on a miss. `files` adds more files to the app directory
-    ({relative_path: str | bytes}).
+    ({relative_path: str | bytes}). `opens` (a list of extensions) is written
+    as app.json's "opens"; only a listed app (hidden=False) opens files.
     """
     app_dir = Path(sd) / app_rel_dir(name, hidden)
     app_dir.mkdir(parents=True, exist_ok=True)
@@ -195,6 +196,8 @@ def stage_lua_app(sd: Path, name: str, code: str, requirements=(),
         "author": "PicoDeck E2E",
         "requirements": list(requirements),
     }
+    if opens is not None:
+        manifest["opens"] = list(opens)
     (app_dir / "app.json").write_text(json.dumps(manifest, indent=2))
     (app_dir / "main.lua").write_text(code)
     for rel, content in (files or {}).items():

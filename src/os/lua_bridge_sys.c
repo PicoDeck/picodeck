@@ -2,6 +2,7 @@
 #include "app_identity.h"
 #include "lua_psram_alloc.h"
 #include "crashlog.h"
+#include "file_open.h"
 #include "idle_dim.h"
 #include "ota_update.h"
 #include "version.h"
@@ -136,6 +137,37 @@ static int l_sys_getPowerStatus(lua_State *L) {
 static int l_sys_exit(lua_State *L) {
   lua_bridge_raise_exit(L);
   return 0; // unreachable
+}
+
+// picocalc.sys.open(path [, {ask = true}]): open a file with the app that
+// opens its type (file_open.c). Returns false, reason when nothing happens;
+// otherwise it does not return: the app ends as at sys.exit() and the
+// launcher's session runs the chosen app, then starts this one again with
+// APP_RETURNED. Needs no requirement; the caller check is file_open's.
+static int l_sys_open(lua_State *L) {
+  size_t len = 0;
+  const char *path = luaL_checklstring(L, 1, &len);
+  unsigned flags = 0;
+  if (!lua_isnoneornil(L, 2)) {
+    luaL_checktype(L, 2, LUA_TTABLE);
+    lua_getfield(L, 2, "ask");
+    if (lua_toboolean(L, -1))
+      flags |= FILE_OPEN_ASK;
+    lua_pop(L, 1);
+  }
+  char why[96];
+  file_open_status_t st;
+  if (strlen(path) != len) {  // an embedded NUL: never cut short into another path
+    snprintf(why, sizeof(why), "bad path");
+    st = FILE_OPEN_BAD_PATH;
+  } else {
+    st = file_open_request(path, flags, why, sizeof(why));
+  }
+  if (st == FILE_OPEN_OK)
+    lua_bridge_raise_exit(L);  // does not return
+  lua_pushboolean(L, 0);
+  lua_pushstring(L, why);
+  return 2;
 }
 
 // ── picocalc.sys.addMenuItem / clearMenuItems
@@ -560,6 +592,7 @@ static const luaL_Reg l_sys_lib[] = {{"getMemInfo", l_sys_getMemInfo},
                                      {"log", l_sys_log},
                                      {"sleep", l_sys_sleep},
                                      {"exit", l_sys_exit},
+                                     {"open", l_sys_open},
                                      {"reboot", l_sys_reboot},
                                      {"isUSBPowered", l_sys_isUSBPowered},
                                      {"getPowerStatus", l_sys_getPowerStatus},

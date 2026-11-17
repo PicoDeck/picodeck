@@ -1,0 +1,189 @@
+#include "file_open.h"
+
+#include "app_identity.h"
+#include "app_stack.h"
+#include "file_types.h"
+#include "launcher.h"
+#include "open_session.h"
+#include "open_with.h"
+#include "sim_hooks.h"
+#include "toast.h"
+#include "../drivers/sdcard.h"
+
+#include <stdarg.h>
+#include <stdio.h>
+#include <string.h>
+
+// The handler list: every listed app (MAX_APPS, 64) fits, with room for the
+// built-in handlers.
+#define FO_HANDLERS_MAX FT_ROWS_MAX
+
+// One line to the serial console and to the simulator's test log (the E2E
+// tests read it there; sim_log_os is nothing on the firmware). Long lines
+// are cut at the buffer.
+static void open_log(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
+static void open_log(const char *fmt, ...) {
+  char line[384];
+  va_list ap;
+  va_start(ap, fmt);
+  vsnprintf(line, sizeof(line), fmt, ap);
+  va_end(ap);
+  printf("%s\n", line);
+  sim_log_os("%s", line);
+}
+
+static file_open_status_t fail(file_open_status_t st, char *why, size_t why_len,
+                               const char *reason) {
+  if (why && why_len)
+    snprintf(why, why_len, "%s", reason);
+  return st;
+}
+
+// The row's tag (spec 8.1): the default, a new handler, or one from the store.
+static const char *row_tag(const ft_handler_t *h, const ft_row_t *row) {
+  if (row->is_default)
+    return "default";
+  if (row->is_new)
+    return "new";
+  if (!ft_is_first_party(h[row->handler].id))
+    return "from the store";
+  return NULL;
+}
+
+// `[OPEN] list .<ext> always=<0|1>: <label>[ (tag)] | ...`
+static void log_list(const char *ext, const open_with_view_t *v) {
+  char line[320];
+  int n = snprintf(line, sizeof(line), "list .%s always=%d: ", ext, v->always ? 1 : 0);
+  for (int i = 0; i < v->n_rows && n > 0 && n < (int)sizeof(line); i++) {
+    n += snprintf(line + n, sizeof(line) - (size_t)n, "%s%s%s%s%s", i ? " | " : "",
+                  v->labels[i], v->tags[i] ? " (" : "", v->tags[i] ? v->tags[i] : "",
+                  v->tags[i] ? ")" : "");
+  }
+  open_log("[OPEN] %s", line);
+}
+
+file_open_status_t file_open_request(const char *path, unsigned flags, char *why,
+                                     size_t why_len) {
+  char canon[OPEN_PATH_MAX];
+  if (!open_canon(path, canon))
+    return fail(FILE_OPEN_BAD_PATH, why, why_len, "bad path");
+
+  // The caller hands over only what it could read itself (spec 6.2), and
+  // learns nothing else about a path it may not read.
+  fs_access_t access;
+  app_identity_access(&access);
+  if (open_check(&access, canon, false) != OPEN_CHECK_OK)
+    return fail(FILE_OPEN_DENIED, why, why_len, "permission denied");
+
+  sdcard_stat_t st;
+  if (!sdcard_stat(canon, &st))
+    return fail(FILE_OPEN_NOT_FOUND, why, why_len, "not found");
+  if (st.is_dir)
+    return fail(FILE_OPEN_NOT_A_FILE, why, why_len, "not a file");
+
+  char ext[FT_EXT_MAX + 1];
+  if (!ft_ext_of(canon, ext))
+    return fail(FILE_OPEN_NO_APP, why, why_len, "no app opens files without an extension");
+
+  // The user's choices. One that is there but cannot be read is not lost:
+  // this open works from an empty store and never saves it.
+  ft_store_t *store = ft_store_load();
+  bool can_save = store != NULL;
+  if (!store)
+    store = ft_store_new();
+  if (!store)
+    return fail(FILE_OPEN_NO_MEMORY, why, why_len, "out of memory");
+
+  ft_handler_t h[FO_HANDLERS_MAX];
+  int n = launcher_handlers(h, FO_HANDLERS_MAX);
+
+  ft_resolution_t res;
+  ft_resolve(store, h, n, ext, (flags & FILE_OPEN_ASK) != 0, &res);
+
+  int use = -1;
+  if (res.verdict == FT_NONE) {
+    ft_store_free(store);
+    char msg[64];
+    snprintf(msg, sizeof(msg), "No app opens .%s files. The App Store may have one.", ext);
+    toast_push(msg, TOAST_STYLE_INFO);
+    char reason[48];
+    snprintf(reason, sizeof(reason), "no app opens .%s files", ext);
+    open_log("[OPEN] .%s: no app", ext);
+    return fail(FILE_OPEN_NO_APP, why, why_len, reason);
+  }
+  if (res.verdict == FT_USE) {
+    use = res.use;
+  } else {
+    const char *labels[FT_ROWS_MAX];
+    const char *tags[FT_ROWS_MAX];
+    for (int i = 0; i < res.n_rows; i++) {
+      const ft_handler_t *hh = &h[res.rows[i].handler];
+      labels[i] = hh->name && hh->name[0] ? hh->name : hh->id;
+      tags[i] = row_tag(h, &res.rows[i]);
+    }
+    const char *base = strrchr(canon, '/');
+    char always_label[48];
+    snprintf(always_label, sizeof(always_label), "Always use this app for .%s", ext);
+    open_with_view_t view = {
+        .title = "Open with\xE2\x80\xA6",
+        .subtitle = base ? base + 1 : canon,
+        .labels = labels,
+        .tags = tags,
+        .n_rows = res.n_rows,
+        .selected = 0,
+        .show_always = true,
+        .always_label = always_label,
+        .always = res.always,
+    };
+    log_list(ext, &view);
+    int row = open_with_run(&view);
+    use = row >= 0 ? res.rows[row].handler : -1;
+    // A shown list counts as seen whatever the answer (Esc too).
+    ft_apply_choice(store, h, n, ext, use, view.always);
+    if (can_save && !ft_store_save(store))
+      open_log("[OPEN] could not save %s", FT_STORE_PATH);
+    if (use < 0) {
+      ft_store_free(store);
+      open_log("[OPEN] .%s: cancelled", ext);
+      return fail(FILE_OPEN_CANCELLED, why, why_len, "cancelled");
+    }
+  }
+
+  const char *id = h[use].id;
+  const char *dir = launcher_app_path(id);
+  open_hop_t hop;
+  memset(&hop, 0, sizeof(hop));
+  hop.kind = OPEN_HOP_APP;
+  bool ok = dir && snprintf(hop.path, sizeof(hop.path), "%s", dir) < (int)sizeof(hop.path);
+  snprintf(hop.file, sizeof(hop.file), "%s", canon);
+  if (!ok) {
+    ft_store_free(store);
+    char reason[48];
+    snprintf(reason, sizeof(reason), "no app opens .%s files", ext);
+    return fail(FILE_OPEN_NO_APP, why, why_len, reason);
+  }
+  open_log("[OPEN] .%s -> %s", ext, id);
+  ft_store_free(store);  // h[] points into the launcher's table, not the store
+  if (!open_session_set_request(&hop))
+    return fail(FILE_OPEN_NO_MEMORY, why, why_len, "out of memory");
+  return FILE_OPEN_OK;
+}
+
+// ── At every scan ───────────────────────────────────────────────────────────
+
+static void note_scan_body(void *arg) {
+  (void)arg;
+  ft_store_t *store = ft_store_load();
+  if (!store)
+    return;  // no memory, or a store that is there but unreadable: leave it
+  ft_handler_t h[FO_HANDLERS_MAX];
+  int n = launcher_handlers(h, FO_HANDLERS_MAX);
+  if (ft_note_handlers(store, h, n) && !ft_store_save(store))
+    printf("[OPEN] could not save %s\n", FT_STORE_PATH);
+  ft_store_free(store);
+}
+
+void file_open_note_scan(void) {
+  if (!app_stack_run_os(note_scan_body, NULL))
+    printf("[OPEN] no memory for the OS stack: file types not noted\n");
+}

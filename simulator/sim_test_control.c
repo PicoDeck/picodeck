@@ -327,6 +327,11 @@ static struct {
 static void outcome_reset(void) { memset(&s_outcome, 0, sizeof(s_outcome)); }
 
 void sim_app_outcome_begin(const char *name, const char *id) {
+  // One launch can run several apps (an open session: src/os/launcher.c):
+  // the outcome is the last one's, not a mix with an earlier one's error.
+  s_outcome.result = SIM_APP_RESULT_NONE;
+  s_outcome.error[0] = '\0';
+  s_outcome.traceback[0] = '\0';
   snprintf(s_outcome.name, sizeof(s_outcome.name), "%s", name ? name : "");
   snprintf(s_outcome.id, sizeof(s_outcome.id), "%s", id ? id : "");
   s_outcome.start_ms = hal_get_time_ms();

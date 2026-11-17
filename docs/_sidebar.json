@@ -19,6 +19,10 @@
         "page": "App-Json-Reference.md"
       },
       {
+        "label": "Opening Files",
+        "page": "Opening-Files.md"
+      },
+      {
         "label": "Publishing Apps",
         "page": "Publishing-Apps.md"
       },

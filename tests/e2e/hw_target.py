@@ -34,7 +34,7 @@ device's known traps (see the task-27 report and CLAUDE.md "Debug"):
   - A *listed* app (push_app(hidden=False), for a test that needs the
     launcher to show it) is cached by the launcher at boot: push_app reboots
     when the pushed manifest (id, name, requirements, min_psram_kb,
-    system_clock_khz) differs from the one on the card, or when `list` does
+    system_clock_khz, opens) differs from the one on the card, or when `list` does
     not show the app, then polls `list` for up to rescan_timeout (20 s): a
     `list` straight after the reboot can miss an app the launcher shows a
     few seconds later.
@@ -316,14 +316,15 @@ class Target:
 
     def stage_lua_app(self, name: str, code: str, requirements=(),
                       id: Optional[str] = None, files: Optional[dict] = None,
-                      hidden: bool = True):
+                      hidden: bool = True, opens=None):
         """Write app.json + main.lua (+ files) and push them as
         /apps/.test/<name> (hidden=False: /apps/<name>, listed by the
-        launcher, for a test that needs it on screen)."""
+        launcher, for a test that needs it on screen or a handler: `opens`,
+        a list of extensions, is written as app.json's "opens")."""
         from helpers import stage_lua_app
         with tempfile.TemporaryDirectory() as tmp:
             app_dir = stage_lua_app(Path(tmp), name, code, requirements, id,
-                                    files, hidden=False)
+                                    files, hidden=False, opens=opens)
             return self.push_app(app_dir, name, hidden=hidden)
 
     def read_json(self, path: str) -> dict:
@@ -499,12 +500,14 @@ def _manifest_key(m: Optional[dict]):
     """Fields the launcher caches at boot and uses to launch the app (so a
     change in any of them means the on-device cache is stale and the device
     must reboot before the new app.json takes effect): id, name,
-    requirements, min_psram_kb, system_clock_khz. Cosmetic-only fields
-    (description, author, version, category) are deliberately excluded."""
+    requirements, min_psram_kb, system_clock_khz, opens (the file types a
+    listed app opens). Cosmetic-only fields (description, author, version,
+    category) are deliberately excluded."""
     if m is None:
         return None
     return (m.get("id"), m.get("name"), sorted(m.get("requirements") or []),
-            m.get("min_psram_kb"), m.get("system_clock_khz"))
+            m.get("min_psram_kb"), m.get("system_clock_khz"),
+            sorted(m.get("opens") or []))
 
 
 class HwTarget(Target):
