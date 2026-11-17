@@ -283,6 +283,7 @@ picodeck_unit_test(test_gamepad_map SOURCES ${SRC}/os/gamepad_map.c ${SD_FAKE}
 picodeck_unit_test(test_gamepad_edit SOURCES ${SRC}/os/gamepad_edit.c
                 ${SRC}/os/gamepad_map.c ${SD_FAKE} INCLUDES ${SD_INCLUDES})
 picodeck_unit_test(test_app_files SOURCES ${SRC}/os/app_identity.c
+                ${SRC}/os/open_session.c ${SRC}/os/fs_path.c ${SRC}/os/mv_path.c
                 ${SRC}/os/app_manifest.c ${SRC}/os/appconfig.c ${SD_FAKE}
                 INCLUDES ${SD_INCLUDES})
 if(NOT EXISTS "${CMAKE_BINARY_DIR}/generated/miniz/miniz_export.h")

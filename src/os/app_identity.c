@@ -11,6 +11,33 @@
 
 static app_identity_t *s_identity = NULL;
 
+// The next launch's file and return flag (set_next_launch, taken by begin).
+// The path lives in one PSRAM block allocated on first use and kept for the
+// boot; the pointer is the only static.
+static char *s_next_file = NULL;       // OPEN_PATH_MAX bytes; "" for none
+static bool s_next_returned = false;
+
+void app_identity_set_next_launch(const char *opened_file, bool returned) {
+    s_next_returned = returned;
+    if (s_next_file)
+        s_next_file[0] = '\0';
+    if (!opened_file || !opened_file[0])
+        return;
+    char canon[OPEN_PATH_MAX];
+    if (!open_canon(opened_file, canon) || strcmp(canon, opened_file) != 0) {
+        printf("[IDENTITY] refused a non-canonical open file; launching without it\n");
+        return;
+    }
+    if (!s_next_file) {
+        s_next_file = (char *)umm_malloc(OPEN_PATH_MAX);
+        if (!s_next_file) {
+            printf("[IDENTITY] no memory for the open file; launching without it\n");
+            return;
+        }
+    }
+    memcpy(s_next_file, canon, strlen(canon) + 1);
+}
+
 // Copy at most n-1 bytes (the display name is deliberately truncated).
 static void copy_trunc(char *dst, size_t n, const char *src) {
     size_t len = strnlen(src, n - 1);
@@ -35,6 +62,25 @@ bool app_identity_begin(const app_entry_t *app) {
     me->root_fs = app->has_root_filesystem;
     me->http = app->has_http;
     me->audio = app->has_audio;
+    me->returned = s_next_returned;
+    if (s_next_file && s_next_file[0]) {
+        memcpy(me->opened_file, s_next_file, OPEN_PATH_MAX);
+        // Its parent: "/" for a file at the root.  The path is canonical
+        // (absolute, no trailing '/'), so a '/' always exists.
+        char *slash = strrchr(me->opened_file, '/');
+        size_t plen = (size_t)(slash - me->opened_file);
+        if (plen == 0) {
+            me->grant_dir[0] = '/';
+            me->grant_dir[1] = '\0';
+        } else {
+            memcpy(me->grant_dir, me->opened_file, plen);
+            me->grant_dir[plen] = '\0';
+        }
+    }
+    // One launch only: never reaches the next.
+    s_next_returned = false;
+    if (s_next_file)
+        s_next_file[0] = '\0';
     s_identity = me;
     return true;
 }
@@ -64,6 +110,24 @@ const app_identity_t *app_identity_current(void) {
 
 bool app_identity_has_requirement(const char *name) {
     return s_identity && app_requirements_has(s_identity->requirements, name);
+}
+
+void app_identity_access(fs_access_t *out) {
+    memset(out, 0, sizeof(*out));
+    if (!s_identity)
+        return;
+    out->app_dir = s_identity->dir;
+    out->app_dir_flat = s_identity->dir_flat;
+    out->data_dir = s_identity->data_dir;
+    out->grant_dir = s_identity->grant_dir[0] ? s_identity->grant_dir : NULL;
+    out->grant_file = s_identity->opened_file[0] ? s_identity->opened_file : NULL;
+    out->root_fs = s_identity->root_fs;
+}
+
+bool app_identity_may_read(const char *path) {
+    fs_access_t a;
+    app_identity_access(&a);
+    return fs_path_allowed_ex(path, false, &a);
 }
 
 // ── Per-app open files ───────────────────────────────────────────────────────

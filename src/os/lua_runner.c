@@ -185,6 +185,19 @@ static void lua_vm_body(void *arg) {
   lua_setfield(L, -2, "audio");
   lua_setglobal(L, "APP_REQUIREMENTS");
 
+  // The file the app was opened with (nil for none) and whether it was
+  // launched back to.  Copies of the identity's, for convenience only.
+  {
+    const app_identity_t *me = app_identity_current();
+    if (me && me->opened_file[0])
+      lua_pushstring(L, me->opened_file);
+    else
+      lua_pushnil(L);
+    lua_setglobal(L, "APP_FILE");
+    lua_pushboolean(L, me && me->returned);
+    lua_setglobal(L, "APP_RETURNED");
+  }
+
   // ── Load and execute ──────────────────────────────────────────────────────
   display_clear(C_BG);
   display_flush();

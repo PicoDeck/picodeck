@@ -45,6 +45,7 @@ static bool s_cmd_reboot_ota = false;
 static bool s_cmd_list = false;
 static bool s_cmd_list_all = false;
 static const char* s_pending_launch = NULL;
+static const char* s_pending_launch_file = NULL;  // `launch-file`: into s_cmd_buf too
 
 #define FILE_RECEIVE_CHUNK_SIZE 256
 static char s_file_recv_path[128];
@@ -160,6 +161,7 @@ void dev_commands_init(void) {
     s_cmd_list = false;
     s_cmd_list_all = false;
     s_pending_launch = NULL;
+    s_pending_launch_file = NULL;
     s_file_recv_handle = NULL;
     s_file_recv_expected = 0;
     s_file_recv_received = 0;
@@ -644,7 +646,22 @@ static void dev_command_run(void *arg) {
         printf("[DEV] reboot-ota requested\n");
     } else if (strncmp(s_cmd_buf, "launch ", 7) == 0) {
         s_pending_launch = s_cmd_buf + 7;
+        s_pending_launch_file = NULL;
         s_cmd_exit = true;  // Exit current app first
+    } else if (strncmp(s_cmd_buf, "launch-file ", 12) == 0) {
+        // launch-file <app> <path>: the app token ends at the first space
+        // (terminated in place), the rest is the path; both point into the
+        // command buffer like `launch`'s name.  The launcher canonicalises it.
+        char *app = s_cmd_buf + 12;
+        char *sp = strchr(app, ' ');
+        if (!sp || sp == app || !sp[1]) {
+            printf("[DEV] Error: usage: launch-file <app> <path>\n");
+        } else {
+            *sp = '\0';
+            s_pending_launch = app;
+            s_pending_launch_file = sp + 1;
+            s_cmd_exit = true;  // Exit current app first
+        }
     } else if (strcmp(s_cmd_buf, "list") == 0 ||
                strcmp(s_cmd_buf, "list all") == 0) {
         s_cmd_list_all = s_cmd_buf[4] != '\0';
@@ -1106,6 +1123,11 @@ const char* dev_commands_get_pending_launch(void) {
     return s_pending_launch;
 }
 
+const char* dev_commands_get_pending_launch_file(void) {
+    return s_pending_launch_file;
+}
+
 void dev_commands_clear_pending_launch(void) {
     s_pending_launch = NULL;
+    s_pending_launch_file = NULL;
 }

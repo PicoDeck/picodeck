@@ -14,7 +14,9 @@
 
 #include <stdbool.h>
 
+#include "fs_path.h"
 #include "launcher_types.h"
+#include "open_session.h"
 
 // Upper bound on files one app can hold open.  FatFS itself allows 16
 // (FF_FS_LOCK, shared with the OS), so the list never refuses first.
@@ -36,11 +38,33 @@ typedef struct {
     bool http;               // "http"
     bool audio;              // "audio"
     char requirements[128];  // every requirement name, space-separated
+    char opened_file[OPEN_PATH_MAX];  // canonical file the app was launched with, "" for none
+    char grant_dir[OPEN_PATH_MAX];    // its parent ("/" for a root file), "" for none
+    bool returned;           // launched back to (APP_RETURNED)
+    bool dir_flat;           // app dir readable one level deep only (always false until Task 8)
     int n_open_files;                    // app_files_* (below)
     void *open_files[APP_FILES_MAX];     // sdcard_fopen handles
     app_res_t *res;                      // app_res_* (below), umm_malloc'd
     int n_res, cap_res;
 } app_identity_t;
+
+// Say what the NEXT app_identity_begin should record: the file the app is
+// launched with (canonical, from open_canon; NULL or "" for none) and whether
+// it is a return.  The launcher calls it just before a runner starts;
+// begin() copies it and clears it, so a launch that sets nothing gets
+// nothing.  Defence in depth: the path is canonicalised again here and
+// installed only if it comes back unchanged (otherwise a log line and no
+// file), so only canonical paths ever reach grant_dir / grant_file.  It is
+// kept in a PSRAM block allocated on first use (no SRAM); if that fails the
+// next launch gets no file (fails closed).
+void app_identity_set_next_launch(const char *opened_file, bool returned);
+
+// The running app's access for fs_path_allowed_ex (all empty when none is
+// running).  Pointers are into the identity; valid until app_identity_end.
+void app_identity_access(fs_access_t *out);
+
+// May the running app read `path`?  (fs_path_allowed_ex with its access.)
+bool app_identity_may_read(const char *path);
 
 // Install *app as the running app.  Refuses (returns false, nothing
 // installed) an id that fails app_manifest_id_valid() or when PSRAM is

@@ -373,7 +373,8 @@ class SimTarget(Target):
                 raise HwTargetError(f"app did not exit within {timeout}s")
             time.sleep(self.poll_interval)
 
-    def launch_app(self, name: str, timeout: float = 10.0) -> dict:
+    def launch_app(self, name: str, timeout: float = 10.0,
+                   file: Optional[str] = None) -> dict:
         """Launch from the launcher (a running app is exited first, as on
         the device). {"launched": False} when the simulator cannot find the
         app: its outcome for this launch says found=false. {"launched":
@@ -382,7 +383,8 @@ class SimTarget(Target):
         # An app this target staged hidden launches through ".test/<name>",
         # which only looks in /apps/.test: a listed app of the same name (a
         # fixture on the card) cannot shadow it.
-        r = self.sim.launch_app(f".test/{name}" if name in self._hidden else name)
+        r = self.sim.launch_app(f".test/{name}" if name in self._hidden else name,
+                                file=file)
         want = r.get("launch_id", 0)
         deadline = time.monotonic() + timeout
         while True:
@@ -614,9 +616,10 @@ class HwTarget(Target):
 
     # -- apps --
 
-    def launch_app(self, name: str) -> dict:
+    def launch_app(self, name: str, file: Optional[str] = None) -> dict:
         """Launch /apps/<name> (dir, id or display name) from the launcher.
-        Any running app is exited first so the outcome is this launch's."""
+        Any running app is exited first so the outcome is this launch's.
+        file: open the app with that file (`launch-file <app> <path>`)."""
         self.ensure_launcher()
         errlog0 = self._read_optional("/system/error.log")
         st0 = self.status()
@@ -624,8 +627,9 @@ class HwTarget(Target):
         # only in /apps/.test: a listed app of the same name or id (the
         # launcher lists those first) must not run in its place.
         hidden = name in self._hidden
-        lines = self.command(f"launch {'.test/' if hidden else ''}{name}",
-                             timeout=10.0)
+        target = f"{'.test/' if hidden else ''}{name}"
+        lines = self.command(f"launch-file {target} {file}" if file is not None
+                             else f"launch {target}", timeout=10.0)
         kind, line = parse_launch_reply(lines)
         if hidden and kind == "launched" and "from /apps/.test:" not in line:
             raise HwTargetError(

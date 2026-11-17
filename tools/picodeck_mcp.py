@@ -1154,13 +1154,17 @@ async def list_apps(device: str | None = None, include_hidden: bool = False) -> 
 
 @mcp.tool()
 async def launch_app(app_name: str, device: str | None = None,
-                     hidden: str | None = None) -> str:
+                     hidden: str | None = None, file: str | None = None) -> str:
     """Launch an app by name on the simulator. Non-blocking — returns immediately.
 
     hidden="test" or "dev" launches the app staged by push_app(hidden=...)
     from only /apps/.test or /apps/.dev (`launch .test/<name>`), so a listed
     app of the same name cannot run in its place. Without it, listed apps
     come first, then the hidden roots.
+
+    file="/music/a/x.aa" opens the app with that file (`launch-file <app>
+    <path>`): the app gets APP_FILE, may read the file's folder and its direct
+    children, and may write the file. An absolute path; a bad one is refused.
 
     Use wait_for_exit() to wait for the app to finish.
     """
@@ -1171,7 +1175,8 @@ async def launch_app(app_name: str, device: str | None = None,
     port = resolve_port(device)
     if port:
         try:
-            lines = await asyncio.to_thread(do_command_hardware, f"launch {app_name}", port)
+            cmd = f"launch-file {app_name} {file}" if file else f"launch {app_name}"
+            lines = await asyncio.to_thread(do_command_hardware, cmd, port)
             for line in lines:
                 if "Launching" in line:
                     return f"Launching: {line}"
@@ -1182,7 +1187,8 @@ async def launch_app(app_name: str, device: str | None = None,
         try:
             conn = get_connection()
             result = await asyncio.to_thread(
-                conn.call, "launch_app", {"name": app_name}, timeout=5
+                conn.call, "launch_app",
+                {"name": app_name, **({"file": file} if file else {})}, timeout=5
             )
             return f"App launch initiated: {result}"
         except Exception as e:

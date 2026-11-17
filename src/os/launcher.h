@@ -28,6 +28,11 @@ bool launcher_launch_by_id(const char *id);
 // Returns false if app not found.
 bool launcher_launch_by_name(const char *name);
 
+// The same lookup, with `file` (canonical, from open_canon; NULL for none)
+// installed as the opened file for this launch only: the app gets APP_FILE
+// and its folder (see app_identity.h).
+bool launcher_launch_by_name_file(const char *name, const char *file);
+
 // Get the name of the currently running app (NULL if no app running)
 const char* launcher_get_running_app_name(void);
 

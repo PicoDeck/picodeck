@@ -36,10 +36,11 @@ char *sim_log_build_json(uint32_t since_seq, uint32_t tail);
 // before the previous one was taken replaces it (returns true in *replaced).
 // Returns the request's launch_id (monotonic from 1); the app.exited params
 // and get_last_outcome carry the launch_id of the launch they describe.
-uint32_t sim_launch_request(const char *name, bool *replaced);
+// `file` (canonical, or NULL) is the file the app is launched with.
+uint32_t sim_launch_request(const char *name, const char *file, bool *replaced);
 // Main thread: take the queued name (malloc'd, caller frees) or NULL, and
-// its launch_id.
-char *sim_launch_take(uint32_t *launch_id);
+// its launch_id and file (*file malloc'd or NULL, caller frees).
+char *sim_launch_take(uint32_t *launch_id, char **file);
 // Socket thread: the last app.exited params (malloc'd, caller frees), or
 // {"launch_id":0} before any launch finished. Lets a client that lost the
 // notification (dropped while its buffer was full) still get the outcome.

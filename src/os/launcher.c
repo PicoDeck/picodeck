@@ -2,6 +2,8 @@
 #include "launcher_types.h"
 #include "crashlog.h"
 #include "app_manifest.h"
+#include "app_identity.h"
+#include "open_session.h"
 #include "app_runner.h"
 #include "sim_hooks.h"
 #include "lua_runner.h"
@@ -1169,13 +1171,23 @@ void launcher_run(void) {
       const char *arg = dev_commands_get_pending_launch();
       bool too_long = strlen(arg) > LAUNCH_ARG_MAX;
       snprintf(name, sizeof(name), "%s", arg);
+      // `launch-file <app> <path>`: the path is canonicalised here (and again
+      // by set_next_launch); a path that does not canonicalise is refused
+      // before anything runs.
+      char file[OPEN_PATH_MAX] = "";
+      bool bad_path = false;
+      const char *raw = dev_commands_get_pending_launch_file();
+      if (raw)
+        bad_path = !open_canon(raw, file);
       dev_commands_clear_pending_launch();
       dev_commands_clear_exit();
-      if (too_long) {
+      if (bad_path) {
+        printf("[DEV] Error: launch-file: bad path\n");
+      } else if (too_long) {
         // Cut short it could name a different app: say so instead.
         printf("[DEV] Error: app name too long (%d characters at most): "
                "'%s...' not launched\n", LAUNCH_ARG_MAX, name);
-      } else if (launcher_launch_by_name(name)) {
+      } else if (launcher_launch_by_name_file(name, file[0] ? file : NULL)) {
         kbd_clear_state();
         if (APPS_CHANGED_SINCE_SCAN()) {
           scan_apps();
@@ -1408,7 +1420,7 @@ bool launcher_launch_by_id(const char *id) {
   return false;
 }
 
-bool launcher_launch_by_name(const char *name) {
+static bool launch_by_name(const char *name) {
   if (!name || !name[0]) {
     printf("[DEV] Error: no app name provided\n");
     return false;
@@ -1456,6 +1468,20 @@ bool launcher_launch_by_name(const char *name) {
 
   printf("[DEV] Error: app '%s' not found\n", name);
   return false;
+}
+
+bool launcher_launch_by_name_file(const char *name, const char *file) {
+  // The file is installed for this launch only: begin() consumes it, and it
+  // is cleared again whatever happened (not found, a refused start), so it
+  // can never reach a later launch.
+  app_identity_set_next_launch(file, false);
+  bool ok = launch_by_name(name);
+  app_identity_set_next_launch(NULL, false);
+  return ok;
+}
+
+bool launcher_launch_by_name(const char *name) {
+  return launcher_launch_by_name_file(name, NULL);
 }
 
 const char* launcher_get_running_app_name(void) {

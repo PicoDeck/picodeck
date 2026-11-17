@@ -12,6 +12,8 @@ These variables are automatically set when your app is launched:
 | `APP_NAME` | string | Name of your app as defined in `app.json` |
 | `APP_ID` | string | Reverse-DNS app identifier from `app.json`, folded to lower case (e.g., `"net.picodeck.hello"`) |
 | `APP_REQUIREMENTS` | table | Declared requirements as boolean fields (see [App Requirements](#app-requirements)) |
+| `APP_FILE` | string or nil | The absolute path of the file the app was opened with, or `nil` when it was launched plainly (see [Opened files](#opened-files)) |
+| `APP_RETURNED` | boolean | Always set; `false` for now |
 
 These globals are **copies for your convenience**. The OS enforces the sandbox
 and the per-app stores from its own record of the running app, so changing
@@ -84,6 +86,16 @@ Without `root-filesystem`, a Lua app can reach only:
 - **Read and write**: `/data/<APP_ID>/` (your app's data folder)
 
 Relative paths and any `..` are refused. Your data folder exists when your app starts. Use `picocalc.fs.appPath("filename")` to get a path there.
+
+#### Opened files
+
+An app launched with a file (`APP_FILE` is set) gets, on top of the above:
+- **Read**: the file's folder and its direct children. Files inside a subfolder are refused.
+- **Read and write**: the file itself, and nothing else in its folder.
+
+Ruling: a subfolder of the opened file's folder can be listed (its name appears in `fs.listDir`) but its files cannot be read, because the check cannot tell a folder from a file. For a file at the card's root the folder is `/`.
+
+The grant is for that launch only; an app launched without a file gets exactly the default sandbox. The path is canonical (absolute, single `/`, no trailing `/`).
 
 #### What a refused call does
 

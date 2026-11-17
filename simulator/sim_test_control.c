@@ -245,28 +245,34 @@ unsigned int sim_lua_makeseed(void *L) {
 
 static pthread_mutex_t s_launch_mutex = PTHREAD_MUTEX_INITIALIZER;
 static char *s_launch_name = NULL;
+static char *s_launch_file = NULL;     // canonical file to open it with, or NULL
 static uint32_t s_launch_id = 0;       // id of the queued request
 static uint32_t s_launch_next_id = 1;  // next id to hand out
 static bool s_rescan_requested = false;
 // Last app.exited params, kept for get_last_outcome (guarded by the mutex).
 static char *s_last_outcome = NULL;
 
-uint32_t sim_launch_request(const char *name, bool *replaced) {
+uint32_t sim_launch_request(const char *name, const char *file, bool *replaced) {
   char *copy = strdup(name);
+  char *fcopy = (file && file[0]) ? strdup(file) : NULL;
   pthread_mutex_lock(&s_launch_mutex);
   if (replaced) *replaced = s_launch_name != NULL;
   free(s_launch_name);
+  free(s_launch_file);
   s_launch_name = copy;
+  s_launch_file = fcopy;
   uint32_t id = s_launch_next_id++;
   s_launch_id = id;
   pthread_mutex_unlock(&s_launch_mutex);
   return id;
 }
 
-char *sim_launch_take(uint32_t *launch_id) {
+char *sim_launch_take(uint32_t *launch_id, char **file) {
   pthread_mutex_lock(&s_launch_mutex);
   char *name = s_launch_name;
   s_launch_name = NULL;
+  if (file) *file = s_launch_file; else free(s_launch_file);
+  s_launch_file = NULL;
   if (launch_id) *launch_id = s_launch_id;
   pthread_mutex_unlock(&s_launch_mutex);
   return name;
@@ -395,7 +401,8 @@ bool sim_handler_check_launch(void) {
   }
 
   uint32_t launch_id = 0;
-  char *name = sim_launch_take(&launch_id);
+  char *file = NULL;
+  char *name = sim_launch_take(&launch_id, &file);
   if (!name) return dirty;
 
   sim_strbuf_t sb = {0};
@@ -407,12 +414,12 @@ bool sim_handler_check_launch(void) {
   free(started);
 
   outcome_reset();
-  bool found = launcher_launch_by_name(name);
+  bool found = launcher_launch_by_name_file(name, file);
   if (!found) {
     // The app may have been staged after boot: rescan once and retry.
     launcher_refresh_apps();
     outcome_reset();
-    found = launcher_launch_by_name(name);
+    found = launcher_launch_by_name_file(name, file);
   }
   char *params = outcome_json(name, found, launch_id);
   sim_log_os("[LAUNCHER] exited %s", name);
@@ -422,5 +429,6 @@ bool sim_handler_check_launch(void) {
   sim_socket_notify("app.exited", params ? params : "{}");
   free(params);
   free(name);
+  free(file);
   return true;
 }
