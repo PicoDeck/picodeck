@@ -6,6 +6,7 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <string.h>
+#include <strings.h>
 
 #define APP  "/apps/sandbox_test"
 #define DATA "/data/com.test.sandbox"
@@ -65,6 +66,24 @@ static const case_t k_cases[] = {
     {"/DATA/COM.OTHER/x", false, false, false},
     {"/SYSTEM/config.json", false, false, false},
 };
+
+// The body of fs_path_allowed before grants existed (f90e13bb), kept as the
+// reference the extended predicate must match with no grants.
+static bool path_under_ref(const char *path, const char *dir) {
+  if (!dir || !dir[0]) return false;
+  size_t n = strlen(dir);
+  return strncasecmp(path, dir, n) == 0 && (path[n] == '\0' || path[n] == '/');
+}
+static bool old_fs_path_allowed(const char *path, bool write, const char *app_dir,
+                                const char *data_dir, bool root_fs) {
+  if (!path || path[0] != '/') return false;
+  if (strstr(path, "..")) return false;
+  if (!write && strncasecmp(path, "/system/lib/", 12) == 0) return true;
+  if (root_fs) return true;
+  bool in_data = path_under_ref(path, data_dir);
+  if (write) return in_data;
+  return in_data || path_under_ref(path, app_dir);
+}
 
 static void test_table(void) {
   for (size_t i = 0; i < sizeof(k_cases) / sizeof(k_cases[0]); i++) {
@@ -134,6 +153,14 @@ static void test_grant_reads_the_folder_and_its_files(void) {
   CHECK(!fs_path_allowed_ex("/music/ab/y.mp3", false, &GRANT));
   CHECK(!fs_path_allowed_ex("/music/a/../b/y.mp3", false, &GRANT));
   CHECK(!fs_path_allowed_ex("/music", false, &GRANT));
+  CHECK(!fs_path_allowed_ex("/music/a/.", false, &GRANT));
+  CHECK(!fs_path_allowed_ex("/music/a/.\x01", false, &GRANT));
+  CHECK(!fs_path_allowed_ex("/music/a/y\x01", false, &GRANT));
+  CHECK(fs_path_allowed_ex("/music/a/.hidden", false, &GRANT));
+  fs_access_t ts = { .grant_dir = "/music/a/" };
+  CHECK(!fs_path_allowed_ex("/music/a/", false, &ts));
+  CHECK(!fs_path_allowed_ex("/music/a//y.mp3", false, &ts));
+  CHECK(!fs_path_allowed_ex("/music/a/y.mp3", false, &ts));
   CHECK(!fs_path_allowed_ex("music/a/y.mp3", false, &GRANT));
 }
 static void test_grant_writes_only_the_file(void) {
@@ -157,11 +184,27 @@ static void test_flat_app_dir(void) {
   CHECK(fs_path_allowed_ex("/util.lua", false, &r));
   CHECK(!fs_path_allowed_ex("//util.lua", false, &r));
   CHECK(!fs_path_allowed_ex("/a/util.lua", false, &r));
+  // "." and a name cut at a control byte resolve to the folder itself.
+  CHECK(!fs_path_allowed_ex("/scripts", false, &s));
+  CHECK(!fs_path_allowed_ex("/scripts/", false, &s));
+  CHECK(!fs_path_allowed_ex("/scripts/.", false, &s));
+  CHECK(!fs_path_allowed_ex("/scripts/.\x01", false, &s));
+  CHECK(!fs_path_allowed_ex("/scripts/a\x01b", false, &s));
+  CHECK(!fs_path_allowed_ex("/scripts/a\x1f", false, &s));
+  CHECK(!fs_path_allowed_ex("/.", false, &r));
+  CHECK(!fs_path_allowed_ex("/.\x01", false, &r));
+  CHECK(fs_path_allowed_ex("/scripts/sub", false, &s));  // a subfolder itself
+  CHECK(fs_path_allowed_ex("/scripts/.hidden", false, &s));
+  // A trailing slash on the folder grants nothing.
+  fs_access_t t = { .app_dir = "/scripts/", .app_dir_flat = true };
+  CHECK(!fs_path_allowed_ex("/scripts//util.lua", false, &t));
+  CHECK(!fs_path_allowed_ex("/scripts/util.lua", false, &t));
 }
 static void test_grant_root_folder(void) {
   fs_access_t g = { .grant_dir = "/", .grant_file = "/x.txt" };
   CHECK(fs_path_allowed_ex("/y.txt", false, &g));
   CHECK(!fs_path_allowed_ex("/data/com.a/k.txt", false, &g));
+  CHECK(!fs_path_allowed_ex("/.", false, &g));
   CHECK(!fs_path_allowed_ex("/y.txt", true, &g));
   CHECK(fs_path_allowed_ex("/x.txt", true, &g));
 }
@@ -187,8 +230,9 @@ static void test_ex_without_grants_matches_old_rules(void) {
     const case_t *c = &k_cases[i];
     for (int w = 0; w < 2; w++) {
       fs_access_t a = { .app_dir = APP, .data_dir = DATA, .root_fs = c->root };
-      CHECK(fs_path_allowed_ex(c->path, w, &a) ==
-            fs_path_allowed(c->path, w, APP, DATA, c->root));
+      bool want = old_fs_path_allowed(c->path, w, APP, DATA, c->root);
+      CHECK(fs_path_allowed_ex(c->path, w, &a) == want);
+      CHECK(fs_path_allowed(c->path, w, APP, DATA, c->root) == want);
     }
   }
   static const char *extra[] = {"/apps/sandbox_test/", "/data/com.test.sandbox/",
@@ -198,8 +242,9 @@ static void test_ex_without_grants_matches_old_rules(void) {
     for (int w = 0; w < 2; w++)
       for (int r = 0; r < 2; r++) {
         fs_access_t a = { .app_dir = APP, .data_dir = DATA, .root_fs = r };
-        CHECK(fs_path_allowed_ex(extra[i], w, &a) ==
-              fs_path_allowed(extra[i], w, APP, DATA, r));
+        bool want = old_fs_path_allowed(extra[i], w, APP, DATA, r);
+        CHECK(fs_path_allowed_ex(extra[i], w, &a) == want);
+        CHECK(fs_path_allowed(extra[i], w, APP, DATA, r) == want);
       }
 }
 

@@ -6,10 +6,30 @@
 #include "fs_path.h"
 #include "mv_path.h"
 
+#include <stdbool.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
+
+// path is dir, '/', then a name that is not empty or ".", with no '/', '\\' or
+// byte below 0x20 (dir "/" is followed by one '/').
+static bool is_child(const char *path, const char *dir) {
+  size_t dn = strlen(dir);
+  const char *name;
+  if (dn == 1)
+    name = path + 1;
+  else if (strncasecmp(path, dir, dn) == 0 && path[dn] == '/')
+    name = path + dn + 1;
+  else
+    return false;
+  if (!name[0] || strcmp(name, ".") == 0)
+    return false;
+  for (const char *p = name; *p; p++)
+    if (*p == '/' || *p == '\\' || (unsigned char)*p < 0x20)
+      return false;
+  return true;
+}
 
 int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
   const uint8_t *nul = memchr(data, 0, size);
@@ -37,17 +57,18 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size) {
   if (fs_path_allowed_ex(path, true, &a) && strcasecmp(path, file) != 0)
     abort();
   if (fs_path_allowed_ex(path, false, &a)) {
-    size_t dn = strlen(dir);
-    const char *name = NULL;
-    if (dn == 1)
-      name = path + 1;
-    else if (strncasecmp(path, dir, dn) == 0 && path[dn] == '/')
-      name = path + dn + 1;
     bool ok = strcasecmp(path, file) == 0 || strcasecmp(path, dir) == 0 ||
-              strncasecmp(path, "/system/lib/", 12) == 0 ||
-              (name && name[0] && !strpbrk(name, "/\\"));
+              strncasecmp(path, "/system/lib/", 12) == 0 || is_child(path, dir);
     if (!ok)
       abort();
   }
+
+  // A flat app folder: never writable, readable only for a direct child.
+  fs_access_t f = { .app_dir = dir, .app_dir_flat = true };
+  if (fs_path_allowed_ex(path, true, &f))
+    abort();
+  if (fs_path_allowed_ex(path, false, &f) &&
+      strncasecmp(path, "/system/lib/", 12) != 0 && !is_child(path, dir))
+    abort();
   return 0;
 }

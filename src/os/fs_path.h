@@ -14,15 +14,17 @@
 //
 // fs_path_allowed_ex() adds grants for opening a file (fs_access_t):
 //   - app_dir_flat: app_dir's direct children only, read only (a Run
-//     script's folder), not its subfolders;
+//     script's folder): a subfolder is a child and can be read or listed,
+//     what is inside it is refused;
 //   - grant_dir: it and its direct children, read only (an opened file's
 //     folder, for a playlist or the next picture);
 //   - grant_file: exactly that path, read + write (the opened file).
-// A direct child is dir, '/', then a non-empty name with no '/' or '\\'; for
+// A direct child is dir, '/', then a non-empty name with no '/', '\\' or byte
+// below 0x20 and not "." (FatFS resolves those to the folder itself); for
 // dir "/" the name follows the single '/'.  Grants come after the base rules
 // (absolute, no "..", /system/lib/), so they never relax them.  Directories
-// are given without a trailing '/' (except "/"): one with it grants nothing
-// beyond itself.  NULL or "" grants nothing.
+// are given without a trailing '/' (except "/"): a grant_dir or flat app_dir
+// ending in '/' grants nothing at all.  NULL or "" grants nothing.
 //
 // A directory matches only at a component boundary, so "/data/com.a" does
 // not grant "/data/com.abc".  NULL or empty app_dir / data_dir grant nothing.
