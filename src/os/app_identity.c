@@ -74,10 +74,14 @@ bool app_identity_begin(const app_entry_t *app) {
         if (s_next->file[0]) {
             copy_trunc(me->opened_file, sizeof(me->opened_file), s_next->file);
             // Its parent: "/" for a file at the root.  The path is canonical
-            // (absolute, no trailing '/'), so a '/' always exists.
+            // (absolute, no trailing '/'), so a '/' always exists; one with
+            // none would be a bug upstream, and gets no grant at all.
             char *slash = strrchr(me->opened_file, '/');
             size_t plen = slash ? (size_t)(slash - me->opened_file) : 0;
-            if (plen == 0) {
+            if (!slash) {
+                me->opened_file[0] = '\0';
+                me->grant_dir[0] = '\0';
+            } else if (plen == 0) {
                 me->grant_dir[0] = '/';
                 me->grant_dir[1] = '\0';
             } else {

@@ -27,6 +27,12 @@ bool open_session_pending(void);
 void open_session_push_return(const open_hop_t *hop);    // full: the oldest entry is dropped
 bool open_session_pop_return(open_hop_t *out);           // newest first; false when empty
 int  open_session_depth(void);
+// Two scratch hops inside the session's umm block, for the launcher's session
+// loop, which runs on the 4 KB main stack and so holds no open_hop_t (388 B)
+// of its own: the hop running now and the one taken or popped next. NULL
+// before init. Nothing here reads or clears them (reset leaves them as they are).
+open_hop_t *open_session_cur(void);
+open_hop_t *open_session_next(void);
 
 bool open_canon(const char *in, char out[OPEN_PATH_MAX]); // mv_path_canon; false = "bad path"
 

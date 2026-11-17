@@ -17,8 +17,11 @@ static open_hop_t hop(const char *p) {
 
 // Must run before any successful init: the block is allocated once per boot.
 static void test_init_out_of_memory(void) {
+  CHECK(open_session_cur() == NULL);   // no block yet: no scratch hops
+  CHECK(open_session_next() == NULL);
   umm_fake_fail(true);
   CHECK(!open_session_init());
+  CHECK(open_session_cur() == NULL);
   open_hop_t x = hop("/apps/x");
   CHECK(!open_session_set_request(&x));
   CHECK(!open_session_pending());
@@ -71,6 +74,29 @@ static void test_reset_clears_both(void) {
   CHECK(!open_session_pop_return(&o));
 }
 
+// The launcher's scratch hops: in the block, apart, and copied (not
+// aliased) by the list and the request.
+static void test_scratch_hops(void) {
+  open_session_reset();
+  open_hop_t *cur = open_session_cur(), *next = open_session_next();
+  CHECK(cur != NULL && next != NULL && cur != next);
+  CHECK(open_session_cur() == cur);  // the same two every call
+  *cur = hop("/apps/caller");
+  snprintf(cur->file, sizeof cur->file, "%s", "/files/x.aa");
+  open_session_push_return(cur);
+  open_hop_t req = hop("/apps/hand_a");
+  CHECK(open_session_set_request(&req));
+  CHECK(open_session_take_request(next)); CHECK_STR(next->path, "/apps/hand_a");
+  *cur = *next;                      // what the session loop does
+  CHECK(open_session_pop_return(next));
+  CHECK_STR(next->path, "/apps/caller");
+  CHECK_STR(next->file, "/files/x.aa");
+  CHECK_STR(cur->path, "/apps/hand_a");
+  open_session_reset();              // the list goes, the scratch stays
+  CHECK_STR(cur->path, "/apps/hand_a");
+  CHECK(!open_session_pop_return(next));
+}
+
 static void test_canon(void) {
   char out[OPEN_PATH_MAX];
   CHECK(open_canon("/music//a\\x.mp3", out)); CHECK_STR(out, "/music/a/x.mp3");
@@ -103,6 +129,7 @@ int main(void) {
   test_return_list_drops_the_oldest();
   test_request_is_taken_once();
   test_reset_clears_both();
+  test_scratch_hops();
   test_canon();
   test_check_caller_must_read();
   test_check_app_folder_needs_root_fs();

@@ -158,6 +158,15 @@ static void test_launch_file(void) {
   CHECK(!app_identity_current()->returned);
   app_identity_end();
 
+  // A path with no '/' at all installs no grant: neither the file nor a
+  // folder (set_next_launch refuses it; begin would install nothing either).
+  app_identity_set_next_launch("x.aa", false);
+  CHECK(app_identity_begin(&app));
+  CHECK_STR(app_identity_current()->opened_file, "");
+  CHECK_STR(app_identity_current()->grant_dir, "");
+  CHECK(!app_identity_may_read("/x.aa"));
+  app_identity_end();
+
   // A root file: its folder is "/".
   app_identity_set_next_launch("/x.aa", true);
   CHECK(app_identity_begin(&app));

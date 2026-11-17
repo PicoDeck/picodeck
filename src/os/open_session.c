@@ -10,6 +10,7 @@ typedef struct {
   int count;
   bool pending;
   open_hop_t request;
+  open_hop_t cur, next;                // the launcher's scratch (open_session_cur/next)
 } session_t;
 
 static session_t *s_s;  // the module's only static
@@ -61,6 +62,9 @@ bool open_session_pop_return(open_hop_t *out) {
 }
 
 int open_session_depth(void) { return s_s ? s_s->count : 0; }
+
+open_hop_t *open_session_cur(void) { return s_s ? &s_s->cur : NULL; }
+open_hop_t *open_session_next(void) { return s_s ? &s_s->next : NULL; }
 
 bool open_canon(const char *in, char out[OPEN_PATH_MAX]) {
   return in && mv_path_canon(in, out, OPEN_PATH_MAX);
