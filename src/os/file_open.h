@@ -46,7 +46,9 @@ typedef enum {
 // Run script, the file name and folder must fit an app entry (BAD_PATH) and
 // no listed app may have the id script.<name> (ID_CLASH); then recording the
 // hop (NO_MEMORY). A native caller counts as having root-filesystem (it has
-// the whole card anyway).
+// the whole card anyway). The hop carries whether the caller could write the
+// file itself (open_hop_t.file_rw, with the same access as the read check):
+// the opened app always reads the file, and writes it only then.
 //
 // Runs on the calling app's stack (the 64 KB Lua stack): it keeps the
 // resolution (~600 B) and the handler list there. Logs `[OPEN] ...` lines to

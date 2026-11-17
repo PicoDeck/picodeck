@@ -18,7 +18,9 @@
 //     what is inside it is refused;
 //   - grant_dir: it and its direct children, read only (an opened file's
 //     folder, for a playlist or the next picture);
-//   - grant_file: exactly that path, read + write (the opened file).
+//   - grant_file: exactly that path, read + write (the opened file, given
+//     only when the app that asked could write it: app_identity.h; a
+//     read-only opened file is a direct child of grant_dir instead).
 // A direct child is dir, '/', then a non-empty name with no '/', '\\' or byte
 // below 0x20 and not "." (FatFS resolves those to the folder itself); for
 // dir "/" the name follows the single '/'.  Grants come after the base rules
@@ -41,7 +43,7 @@ typedef struct {
     bool app_dir_flat;       // Run script's folder
     const char *data_dir;    // read + write: it and everything under it
     const char *grant_dir;   // read: it and its direct children (an opened file's folder)
-    const char *grant_file;  // read + write: exactly this path (the opened file)
+    const char *grant_file;  // read + write: exactly this path (the opened file, if the asking app could write it)
     bool root_fs;            // everything (still no relative paths, no "..")
 } fs_access_t;
 

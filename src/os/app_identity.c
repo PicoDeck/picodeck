@@ -11,17 +11,18 @@
 
 static app_identity_t *s_identity = NULL;
 
-// The next launch's file and return flag (set_next_launch, taken by begin),
-// in one PSRAM block allocated on first use and kept for the boot; the
-// pointer is the only static.  The path is canonicalised straight into the
-// block (no stack buffer: this runs on the 4 KB main stack).
+// The next launch's file, its write bit and the return flag (set_next_launch,
+// taken by begin), in one PSRAM block allocated on first use and kept for the
+// boot; the pointer is the only static.  The path is canonicalised straight
+// into the block (no stack buffer: this runs on the 4 KB main stack).
 typedef struct {
     char file[OPEN_PATH_MAX];   // "" for none
+    bool file_rw;               // the app may write `file` (grant_file)
     bool returned;
 } next_launch_t;
 static next_launch_t *s_next = NULL;
 
-void app_identity_set_next_launch(const char *opened_file, bool returned) {
+void app_identity_set_next_launch(const char *opened_file, bool file_rw, bool returned) {
     bool has_file = opened_file && opened_file[0];
     if (!s_next) {
         if (!has_file && !returned)
@@ -34,6 +35,7 @@ void app_identity_set_next_launch(const char *opened_file, bool returned) {
         s_next->file[0] = '\0';
     }
     s_next->returned = returned;
+    s_next->file_rw = false;
     s_next->file[0] = '\0';
     if (!has_file)
         return;
@@ -42,7 +44,9 @@ void app_identity_set_next_launch(const char *opened_file, bool returned) {
         printf("[IDENTITY] refused a non-canonical open file; launching without it\n");
         s_next->file[0] = '\0';
         s_next->returned = false;        // never a return with a refused file
+        return;
     }
+    s_next->file_rw = file_rw;
 }
 
 // Copy at most n-1 bytes (the display name is deliberately truncated).
@@ -74,6 +78,7 @@ bool app_identity_begin(const app_entry_t *app) {
         me->returned = s_next->returned;
         if (s_next->file[0]) {
             copy_trunc(me->opened_file, sizeof(me->opened_file), s_next->file);
+            me->file_rw = s_next->file_rw;
             // Its parent: "/" for a file at the root.  The path is canonical
             // (absolute, no trailing '/'), so a '/' always exists; one with
             // none would be a bug upstream, and gets no grant at all.
@@ -82,6 +87,7 @@ bool app_identity_begin(const app_entry_t *app) {
             if (!slash) {
                 me->opened_file[0] = '\0';
                 me->grant_dir[0] = '\0';
+                me->file_rw = false;
             } else if (plen == 0) {
                 me->grant_dir[0] = '/';
                 me->grant_dir[1] = '\0';
@@ -92,6 +98,7 @@ bool app_identity_begin(const app_entry_t *app) {
         }
         // One launch only: never reaches the next.
         s_next->returned = false;
+        s_next->file_rw = false;
         s_next->file[0] = '\0';
     }
     s_identity = me;
@@ -133,7 +140,10 @@ void app_identity_access(fs_access_t *out) {
     out->app_dir_flat = s_identity->dir_flat;
     out->data_dir = s_identity->data_dir;
     out->grant_dir = s_identity->grant_dir[0] ? s_identity->grant_dir : NULL;
-    out->grant_file = s_identity->opened_file[0] ? s_identity->opened_file : NULL;
+    // Write to the opened file only when the app that asked could write it
+    // (file_rw); read-only, it is still a readable direct child of grant_dir.
+    out->grant_file = s_identity->opened_file[0] && s_identity->file_rw
+                          ? s_identity->opened_file : NULL;
     out->root_fs = s_identity->root_fs;
 }
 

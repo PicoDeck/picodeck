@@ -20,7 +20,8 @@
 // and, for an app launched with a file (APP_FILE):
 //   the file's folder and its direct children — read-only (fs.listDir of a
 //     subfolder returns the names in it; its files cannot be read)
-//   the file itself — read + write
+//   the file itself — read + write when the app that asked could write it
+//     (the dev console's launch-file: always), else read-only
 // Relative paths and any path containing ".." are always rejected.
 //
 // The identity and grants come from app_identity (set in C by the runner),

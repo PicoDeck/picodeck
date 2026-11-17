@@ -94,12 +94,12 @@ Relative paths and any `..` are refused. Your data folder exists when your app s
 #### Opened files
 
 An app launched with a file (`APP_FILE` is set) gets, on top of the above:
-- **Read**: the file's folder and its direct children. Files inside a subfolder are refused.
-- **Read and write**: the file itself, and nothing else in its folder.
+- **Read**: the file's folder and its direct children, the file among them. Files inside a subfolder are refused.
+- **Write**: the file itself, and nothing else in its folder, only when the app that asked could write that file itself. The File Manager, with `root-filesystem`, can write anything, so the apps it opens files in can save them. Otherwise (a file the asking app could only read, such as one in its own app folder or a file next to the one it was itself opened with) the file is read-only to the opened app, so no app hands on more than it has. A native app counts as having `root-filesystem` when it asks. The dev console's `launch-file` and the simulator's `launch_app(file=)` are the owner's tools: they always give write.
 
-Ruling: `fs.listDir` of a subfolder of the opened file's folder returns the names in it, but its files cannot be read, because the check cannot tell a folder from a file. For a file at the card's root the folder is `/`.
+`fs.listDir` of a subfolder of the opened file's folder returns the names in it, but its files cannot be read, because the check cannot tell a folder from a file. For a file at the card's root the folder is `/`.
 
-The grant is for that launch only; an app launched without a file gets exactly the default sandbox. The path is canonical (absolute, single `/`, no trailing `/`).
+The grant is for that launch only; an app returned to gets back exactly the grant it had, and an app launched without a file gets exactly the default sandbox. The path is canonical (absolute, single `/`, no trailing `/`).
 
 #### What a refused call does
 

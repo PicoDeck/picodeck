@@ -40,6 +40,7 @@ typedef struct {
     char requirements[128];  // every requirement name, space-separated
     char opened_file[OPEN_PATH_MAX];  // canonical file the app was launched with, "" for none
     char grant_dir[OPEN_PATH_MAX];    // its parent ("/" for a root file), "" for none
+    bool file_rw;            // opened_file is writable too (grant_file); else read only
     bool returned;           // launched back to (APP_RETURNED)
     bool dir_flat;           // app dir readable one level deep only (a Run script script)
     int n_open_files;                    // app_files_* (below)
@@ -49,15 +50,20 @@ typedef struct {
 } app_identity_t;
 
 // Say what the NEXT app_identity_begin should record: the file the app is
-// launched with (canonical, from open_canon; NULL or "" for none) and whether
-// it is a return.  The launcher calls it just before a runner starts;
-// begin() copies it and clears it, so a launch that sets nothing gets
-// nothing.  Defence in depth: the path is canonicalised again here and
-// installed only if it comes back unchanged (otherwise a log line and no
-// file), so only canonical paths ever reach grant_dir / grant_file.  It is
-// kept (with the flag) in a PSRAM block allocated on first use (no SRAM); if that fails the
+// launched with (canonical, from open_canon; NULL or "" for none), whether
+// the app may write it (file_rw) and whether it is a return.  The launcher
+// calls it just before a runner starts; begin() copies it and clears it, so a
+// launch that sets nothing gets nothing.  The app always reads the file and
+// its folder's direct children (grant_dir, the file being one of them); with
+// file_rw it also writes the file (grant_file).  The session passes the hop's
+// own bit (open_hop_t.file_rw: the asking app could write the file itself);
+// launch-file and the simulator's launch_app(file=) pass true.  Defence in
+// depth: the path is canonicalised again here and installed only if it comes
+// back unchanged (otherwise a log line, no file, no write bit), so only
+// canonical paths ever reach grant_dir / grant_file.  It is kept (with the
+// flags) in a PSRAM block allocated on first use (no SRAM); if that fails the
 // next launch gets no file (fails closed).
-void app_identity_set_next_launch(const char *opened_file, bool returned);
+void app_identity_set_next_launch(const char *opened_file, bool file_rw, bool returned);
 
 // The running app's access for fs_path_allowed_ex (all empty when none is
 // running).  Pointers are into the identity; valid until app_identity_end.

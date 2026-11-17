@@ -121,6 +121,35 @@ static void test_scratch_hops(void) {
   CHECK(!open_session_pop_return(next));
 }
 
+// The file's write bit travels with its hop: a caller pushed on the return
+// list comes back with its own file and its own bit, whatever the hop that
+// ran after it was given.
+static void test_return_hop_keeps_its_own_write_bit(void) {
+  open_session_reset();
+  open_hop_t *cur = open_session_cur(), *next = open_session_next();
+  *cur = hop("/apps/hand_a");
+  snprintf(cur->file, sizeof cur->file, "%s", "/music/a/x.aa");
+  cur->file_rw = false;                // opened read-only
+  open_hop_t req = hop("/apps/hand_b");
+  snprintf(req.file, sizeof req.file, "%s", "/music/a/y.aa");
+  req.file_rw = true;
+  CHECK(open_session_set_request(&req));
+  CHECK(open_session_take_request(next));
+  CHECK(next->file_rw);
+  open_session_push_return(cur);
+  *cur = *next;
+  CHECK(open_session_pop_return(next));
+  CHECK_STR(next->file, "/music/a/x.aa");
+  CHECK(!next->file_rw);               // never widened by the return
+
+  open_hop_t w = hop("/apps/fm");
+  snprintf(w.file, sizeof w.file, "%s", "/music/a/z.aa");
+  w.file_rw = true;
+  open_session_push_return(&w);
+  CHECK(open_session_pop_return(next));
+  CHECK(next->file_rw);                // nor narrowed
+}
+
 static void test_canon(void) {
   char out[OPEN_PATH_MAX];
   CHECK(open_canon("/music//a\\x.mp3", out)); CHECK_STR(out, "/music/a/x.mp3");
@@ -155,6 +184,7 @@ int main(void) {
   test_request_age();
   test_reset_clears_both();
   test_scratch_hops();
+  test_return_hop_keeps_its_own_write_bit();
   test_canon();
   test_check_caller_must_read();
   test_check_app_folder_needs_root_fs();

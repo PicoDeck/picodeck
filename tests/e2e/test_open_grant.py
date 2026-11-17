@@ -2,7 +2,9 @@
 APP_FILE / APP_RETURNED, and the sandbox grant (fs_sandbox_check =
 app_identity_access + fs_path_allowed_ex): the file's folder and its direct
 children readable, the file itself writable, nothing else; an app launched
-without a file gets exactly what it always got.
+without a file gets exactly what it always got. These two are the owner's
+tools, so the file is always writable through them; through sys.open it is
+writable only when the asking app could write it (test_open_files.py).
 """
 
 import re
@@ -60,6 +62,18 @@ def test_launched_with_a_file_gets_its_folder_and_the_file(sim_factory, test_sd_
                        "read_sub": "false", "read_other": "false",
                        "write_x": "true", "write_y": "false",
                        "write_new": "false"}
+
+
+def test_dev_console_launch_file_keeps_write(sim_factory, test_sd_card):
+    """The dev console's `launch-file`, like the RPC above, gives write."""
+    _stage(test_sd_card)
+    sim = sim_factory(test_sd_card)
+    sim.call("dev_command", {"cmd": "launch-file .test/grant /music/a/x.aa",
+                             "timeout_ms": 5000}, timeout=10.0)
+    sim.wait_for_log(r"^G write_new=", timeout=20, src="lua")
+    g = _g(sim)
+    assert (g["file"], g["read_x"], g["read_y"], g["write_x"], g["write_y"]) == (
+        "/music/a/x.aa", "true", "true", "true", "false")
 
 
 def test_launched_without_a_file_gets_nothing_extra(sim_factory, test_sd_card):

@@ -51,6 +51,16 @@ def OPEN(name, path, opts=""):
             f'picocalc.sys.log("NODE {name} open " .. tostring(ok) .. " " .. tostring(why))')
 
 
+def RW(name, path="APP_FILE"):
+    """Logs `NODE <name> rw <path> read=<bool> write=<bool>`: can the app read
+    `path` (a Lua expression) and open it for append (which changes nothing)?"""
+    return (f'local p = {path} '
+            f'local r = picocalc.fs.readFile(p) ~= nil '
+            f'local f = picocalc.fs.open(p, "a") if f then picocalc.fs.close(f) end '
+            f'picocalc.sys.log("NODE {name} rw " .. tostring(p) .. " read=" .. tostring(r) '
+            f'.. " write=" .. tostring(f ~= nil))')
+
+
 def _nodes(sim):
     """The NODE texts, in order."""
     return [ln["text"][5:] for ln in sim.get_log_lines()
@@ -98,9 +108,9 @@ def _caller(sd, start, requirements=("root-filesystem",), back=""):
                   requirements=list(requirements))
 
 
-def _handler(sd, name, opens, start="", requirements=()):
-    stage_lua_app(sd, name, node(name, start=start), requirements=list(requirements),
-                  hidden=False, opens=list(opens))
+def _handler(sd, name, opens, start="", requirements=(), back=""):
+    stage_lua_app(sd, name, node(name, start=start, back=back),
+                  requirements=list(requirements), hidden=False, opens=list(opens))
 
 
 CALLER_RETURNED = ["caller start file=nil returned=true", "caller end"]
@@ -135,6 +145,68 @@ def test_three_app_chain(sim_factory, test_sd_card):
                            "hand_a start file=/files/x.aa returned=false",
                            "hand_b start file=/files/x.bb returned=false", "hand_b end",
                            "hand_a start file=/files/x.aa returned=true", "hand_a end",
+                           *CALLER_RETURNED]
+
+
+# The opened file's write grant follows the asking app's own write rights
+# (file_open_request: fs_path_allowed_ex(canon, true, caller), carried on the
+# hop as file_rw): the handler always reads it, and writes it only when the
+# app that asked could.
+
+def test_a_root_caller_hands_over_write(sim_factory, test_sd_card):
+    """root-filesystem can write anything, so its handlers can save."""
+    sd = test_sd_card; _file(sd, "files/x.aa")
+    _caller(sd, OPEN("caller", "/files/x.aa"))
+    _handler(sd, "hand_a", ["aa"], start=RW("hand_a"))
+    sim = sim_factory(sd)
+    _run(sim)
+    assert _nodes(sim) == ["caller start file=nil returned=false",
+                           "hand_a start file=/files/x.aa returned=false",
+                           "hand_a rw /files/x.aa read=true write=true", "hand_a end",
+                           *CALLER_RETURNED]
+
+
+@pytest.mark.parametrize("where,write", [("/apps/.test/caller/doc.aa", "false"),
+                                         ("/data/com.test.caller/doc.aa", "true")])
+def test_a_sandboxed_caller_hands_over_only_what_it_may_write(
+        sim_factory, test_sd_card, where, write):
+    """Its own app folder is read-only to a sandboxed caller, so the file is
+    read-only to the handler; its data folder it may write, so the handler may."""
+    sd = test_sd_card
+    _file(sd, where[1:], "d")
+    _caller(sd, RW("caller", f'"{where}"') + "\n" + OPEN("caller", where),
+            requirements=())
+    _handler(sd, "hand_a", ["aa"], start=RW("hand_a"))
+    sim = sim_factory(sd)
+    _run(sim)
+    assert _nodes(sim) == ["caller start file=nil returned=false",
+                           f"caller rw {where} read=true write={write}",
+                           f"hand_a start file={where} returned=false",
+                           f"hand_a rw {where} read=true write={write}", "hand_a end",
+                           *CALLER_RETURNED]
+    assert (sd / where[1:]).read_text() == "d"
+
+
+def test_a_sibling_handed_on_is_read_only(sim_factory, test_sd_card):
+    """hand_a was given /files/x.aa (read + write, from a root caller) and so
+    reads its folder; a sibling it hands on is read-only to hand_b, as it is to
+    hand_a. Back in hand_a, its own file is writable again: a return keeps the
+    hop's own grant, never widened nor narrowed."""
+    sd = test_sd_card; _file(sd, "files/x.aa"); _file(sd, "files/y.bb")
+    _caller(sd, OPEN("caller", "/files/x.aa"))
+    _handler(sd, "hand_a", ["aa"],
+             start=RW("hand_a", '"/files/y.bb"') + "\n" + OPEN("hand_a", "/files/y.bb"),
+             back=RW("hand_a"))
+    _handler(sd, "hand_b", ["bb"], start=RW("hand_b"))
+    sim = sim_factory(sd)
+    _run(sim)
+    assert _nodes(sim) == ["caller start file=nil returned=false",
+                           "hand_a start file=/files/x.aa returned=false",
+                           "hand_a rw /files/y.bb read=true write=false",
+                           "hand_b start file=/files/y.bb returned=false",
+                           "hand_b rw /files/y.bb read=true write=false", "hand_b end",
+                           "hand_a start file=/files/x.aa returned=true",
+                           "hand_a rw /files/x.aa read=true write=true", "hand_a end",
                            *CALLER_RETURNED]
 
 

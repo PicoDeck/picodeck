@@ -1083,7 +1083,7 @@ static app_entry_t *session_load(open_hop_t *hop) {
 // a later launch.
 static void session_end(void) {
   open_session_reset();
-  app_identity_set_next_launch(NULL, false);
+  app_identity_set_next_launch(NULL, false, false);
 }
 
 // The guard's notice (the launcher draws no toasts: one would show only in the
@@ -1099,7 +1099,9 @@ static void __attribute__((noinline)) session_stop_looping(const app_entry_t *ap
 
 // Runs `first` (a listed entry, or HIDDEN_SLOT; idx as for run_app_entry)
 // with `file` (canonical, or NULL), then the session it starts. Returns how
-// `first` ran.
+// `first` ran. `file` comes only from the owner's tools (the dev console's
+// launch-file, the simulator's launch_app(file=)), so `first` may write it;
+// the hops after it carry their own write bit (file_open_request).
 static bool run_session(app_entry_t *first, int idx, const char *file) {
   open_session_reset();
   open_hop_t *cur = open_session_cur();
@@ -1108,9 +1110,10 @@ static bool run_session(app_entry_t *first, int idx, const char *file) {
     cur->kind = OPEN_HOP_APP;
     snprintf(cur->path, sizeof(cur->path), "%s", first->path);
     snprintf(cur->file, sizeof(cur->file), "%s", file ? file : "");
+    cur->file_rw = true;  // kept when `first` is returned to
     file = cur->file;  // the caller's copy can change while the app runs
   }
-  app_identity_set_next_launch(file, false);
+  app_identity_set_next_launch(file, true, false);
   bool ok = run_app_entry(first, idx);
 
   // No session block: a plain launch (sys.open says out of memory).
@@ -1181,7 +1184,8 @@ static bool run_session(app_entry_t *first, int idx, const char *file) {
       SESSION_LOG("Opening %s with %s", cur->path, cur->file);
     else
       SESSION_LOG("Opening %s", cur->path);
-    app_identity_set_next_launch(cur->file, returning);
+    // The hop's own write bit: a return gets back exactly what it had.
+    app_identity_set_next_launch(cur->file, cur->file_rw, returning);
     run_app_entry(app, app->is_script ? -1 : listed_index(app->path));
   }
   return ok;
@@ -1677,7 +1681,7 @@ bool launcher_launch_by_name_file(const char *name, const char *file) {
   // whatever happened (not found, a refused start), so it can never reach a
   // later launch.
   bool ok = launch_by_name(name, file);
-  app_identity_set_next_launch(NULL, false);
+  app_identity_set_next_launch(NULL, false, false);
   return ok;
 }
 

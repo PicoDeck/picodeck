@@ -152,7 +152,7 @@ Opens a file in the app that opens its type, perhaps asking with the "Open withâ
   - `path` (string): the file's absolute path
   - `opts` (table, optional): `ask = true` always shows "Open withâ€¦", with "Always use" unticked. Any other non-nil value is an argument error.
 - **Returns:** `false, reason` when nothing was opened. When an app is chosen it does not return: your app ends as at `sys.exit()` (a `pcall` cannot keep it alive), the chosen app runs with the file in `APP_FILE`, and then your app is started again with `APP_RETURNED = true`.
-- **Needs:** no requirement. The file must be one your app could read itself.
+- **Needs:** no requirement. The file must be one your app could read itself. The app it opens in may always read it, and write it only if your app could write it ([What the opened app may touch](Opening-Files.md#what-the-opened-app-may-touch)).
 
 | `reason` | When |
 |----------|------|

@@ -32,8 +32,9 @@ bool launcher_launch_by_id(const char *id);
 bool launcher_launch_by_name(const char *name);
 
 // The same lookup, with `file` (canonical, from open_canon; NULL for none)
-// installed as the opened file for this launch only: the app gets APP_FILE
-// and its folder (see app_identity.h).
+// installed as the opened file for this launch only: the app gets APP_FILE,
+// its folder and write to the file (the owner's tool: launch-file, the
+// simulator's launch_app(file=); see app_identity.h).
 bool launcher_launch_by_name_file(const char *name, const char *file);
 
 // The handlers of file types (spec 5.2): every listed app with a non-empty

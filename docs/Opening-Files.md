@@ -9,7 +9,7 @@ An app can ask the firmware to open a file in whichever app opens its type, and 
 1. Your app calls `picocalc.sys.open(path)`. Save your place first (below).
 2. The firmware checks that your app could read the file itself, then works out which app opens it. If it has to ask, it shows the "Open with…" list over your app. Esc there cancels: `sys.open` returns `false, "cancelled"` and your app goes on.
 3. Once an app is chosen, your app ends the way Exit App ends it: the Lua state closes and everything it had open is torn down. `sys.open` never returns.
-4. The firmware starts the chosen app with the file's path in `APP_FILE`, and access to that file and its folder.
+4. The firmware starts the chosen app with the file's path in `APP_FILE`, and access to that file and its folder (below).
 5. When that app ends, for whatever reason (it returns, the player picks Exit App, or it crashes and its error screen is dismissed), the firmware starts your app again with `APP_RETURNED = true`. You don't pass through the launcher's home screen.
 
 An app started from the launcher returns to the launcher, as always.
@@ -102,7 +102,7 @@ An app opened with a file gets `APP_FILE` (the file's canonical absolute path) a
 
 ## What the opened app may touch
 
-On top of its own permissions, an app opened with a file may read the file's folder (the files in it, not subfolders) and write the file itself; an app with `root-filesystem` already has more. The grant is for that launch only. Details: [Opened files](Global-Variables-and-Permissions.md#opened-files).
+On top of its own permissions, an app opened with a file may always read the file and its folder (the files in it, not subfolders). It may also write the file, but only when the app that asked could write that file itself: the File Manager, with `root-filesystem`, can write anything, so the apps it opens files in can save them. A file the asking app could only read (one in its own app folder, or a file next to the one it was itself opened with) is read-only to the opened app. So an app can never hand on more than it has. An app with `root-filesystem` already has more; nothing changes for it. The grant is for that launch only, and an app returned to gets back exactly what it had. Details: [Opened files](Global-Variables-and-Permissions.md#opened-files).
 
 ## Lua files: Run script
 

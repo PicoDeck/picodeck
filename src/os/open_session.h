@@ -14,10 +14,16 @@
 
 typedef enum { OPEN_HOP_APP = 0, OPEN_HOP_SCRIPT = 1 } open_hop_kind_t;
 
+// An APP hop's opened app always reads `file` (and its folder's direct
+// children); it writes `file` only with file_rw, set when the app that asked
+// could write it itself (file_open_request) or by the owner's tools (the first
+// hop of run_session: launch-file, the simulator's launch_app(file=)). A hop on
+// the return list keeps its own file and bit, so a return never widens them.
 typedef struct {
     open_hop_kind_t kind;
     char path[OPEN_PATH_MAX];      // APP: the app's directory; SCRIPT: the script file
     char file[OPEN_PATH_MAX];      // APP: the file it was opened with, "" for none
+    bool file_rw;                  // APP: the opened app may also write `file`
 } open_hop_t;
 
 bool open_session_init(void);      // one umm block, once per boot (idempotent); false on no memory
@@ -37,7 +43,7 @@ void open_session_push_return(const open_hop_t *hop);    // full: the oldest ent
 bool open_session_pop_return(open_hop_t *out);           // newest first; false when empty
 int  open_session_depth(void);
 // Two scratch hops inside the session's umm block, for the launcher's session
-// loop, which runs on the 4 KB main stack and so holds no open_hop_t (388 B)
+// loop, which runs on the 4 KB main stack and so holds no open_hop_t (392 B)
 // of its own: the hop running now and the one taken or popped next. NULL
 // before init. Nothing here reads or clears them (reset leaves them as they are).
 open_hop_t *open_session_cur(void);

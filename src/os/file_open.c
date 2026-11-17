@@ -266,6 +266,11 @@ file_open_status_t file_open_request(const char *path, unsigned flags, char *why
     hop.kind = OPEN_HOP_APP;
     ok = dir && snprintf(hop.path, sizeof(hop.path), "%s", dir) < (int)sizeof(hop.path);
     snprintf(hop.file, sizeof(hop.file), "%s", canon);
+    // The opened app always reads the file; it writes it only if the caller
+    // could write it itself (with the same access as the read check, so a
+    // native caller counts as root-filesystem). Else a handler given one file
+    // could hand each of its folder's files on, writable, to the next.
+    hop.file_rw = fs_path_allowed_ex(canon, true, &access);
   }
   if (!ok) {
     ft_store_free(store);
