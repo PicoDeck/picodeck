@@ -4,7 +4,9 @@ The trip itself cannot run yet, so this measures its legs with the firmware
 as it is: one app exits, the next starts and draws its first frame. The host
 launches the second app as soon as it sees the first one's `exited` line,
 which overstates the cost by the USB round trip and the launcher's <=16 ms
-poll, so it is a conservative check. Device only (hardware marker).
+poll, so it is a conservative check. That launch is a bare `launch` command:
+`launch_app` first reads /system/error.log and asks `status` twice, which
+added ~1.5 s to every leg on the device. Device only (hardware marker).
 """
 
 from __future__ import annotations
@@ -17,6 +19,7 @@ import pytest
 pytestmark = pytest.mark.hardware
 
 BUDGET_MS = 1500
+FIRMWARE_MS = 1000   # the firmware's part alone; over this, revisit the design
 
 # Caller stand-in: lists a folder and draws two panels, like the File Manager.
 TRIP_CALLER = """
@@ -25,8 +28,8 @@ sys.log("TRIP start " .. sys.getTimeMs())
 local names = fs.listDir("/apps") or {}
 d.clear(0)
 for i = 1, math.min(#names, 22) do
-  d.drawText(4, 4 + i * 12, names[i], 0xFFFF, 0)
-  d.drawText(164, 4 + i * 12, names[i], 0xFFFF, 0)
+  d.drawText(4, 4 + i * 12, names[i].name, 0xFFFF, 0)
+  d.drawText(164, 4 + i * 12, names[i].name, 0xFFFF, 0)
 end
 d.flush()
 sys.log("TRIP frame " .. sys.getTimeMs())
@@ -89,7 +92,7 @@ def _leg(target, frm: str, to: str) -> dict:
     exit_frm = _ms(target.wait_for_log(r"TRIP exit \d+", timeout=30, since=since))
     target.wait_for_log(_exited(frm), timeout=30, since=since)
     since = target.log_cursor()
-    target.launch_app(to)
+    target.command(f"launch .test/{to}", timeout=10.0)   # staged hidden
     start_to = _ms(target.wait_for_log(r"TRIP start \d+", timeout=30, since=since))
     frame_to = _ms(target.wait_for_log(r"TRIP frame \d+", timeout=30, since=since))
     target.wait_for_log(_exited(to), timeout=30, since=since)
@@ -108,5 +111,7 @@ def test_trip_legs_fit_the_budget(target, tmp_path):
     open_leg = _leg(target, "trip_caller", "trip_handler")
     return_leg = _leg(target, "trip_handler", "trip_caller")
     print(f"open leg {open_leg} ms, return leg {return_leg} ms (budget {BUDGET_MS})")
+    assert open_leg["firmware"] <= FIRMWARE_MS
+    assert return_leg["firmware"] <= FIRMWARE_MS
     assert open_leg["total"] <= BUDGET_MS
     assert return_leg["total"] <= BUDGET_MS
