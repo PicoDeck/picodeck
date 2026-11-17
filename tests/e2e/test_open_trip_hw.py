@@ -175,13 +175,32 @@ def _real_trip(target) -> dict:
     return t
 
 
+def _remove_handler(target) -> None:
+    """Remove /apps/<REAL_HANDLER_NAME>, the one folder this test staged in
+    /apps (the caller goes with /apps/.test at the session's end). Never
+    raises: a staging that failed may have left nothing to remove, and a
+    removal that failed is reported, so the folder can be removed by hand."""
+    path = f"/apps/{REAL_HANDLER_NAME}"
+    try:
+        target.ensure_launcher()
+        removed = target.delete_file(path)
+    except Exception as e:  # cleanup: report it, never mask the test's own result
+        print(f"test_open_trip_hw: could not remove {path}: {e}; remove it by hand")
+        return
+    if not removed:
+        print(f"test_open_trip_hw: {path} was not removed (missing, if staging "
+              f"failed before writing it; otherwise remove it by hand)")
+
+
 def test_open_and_return_fit_the_budget(target, tmp_path):
     jpeg = _jpeg(tmp_path / "p.jpg")
-    # The handler is listed: staging it may reboot the device (the launcher's
-    # cache must learn its `opens`); ensure_launcher waits for the launcher.
-    target.stage_lua_app(REAL_HANDLER_NAME, REAL_HANDLER, hidden=False,
-                         opens=["trip"])
     try:
+        # The handler is listed: staging it may reboot the device (the
+        # launcher's cache must learn its `opens`); ensure_launcher waits for
+        # the launcher. Inside the try, so a staging that fails part way is
+        # cleaned up too.
+        target.stage_lua_app(REAL_HANDLER_NAME, REAL_HANDLER, hidden=False,
+                             opens=["trip"])
         target.stage_lua_app(REAL_CALLER_NAME, REAL_CALLER,
                              requirements=["root-filesystem"],
                              files={"pic.trip": jpeg})
@@ -196,10 +215,4 @@ def test_open_and_return_fit_the_budget(target, tmp_path):
         assert open_ms <= BUDGET_MS
         assert back_ms <= BUDGET_MS
     finally:
-        # Only the one folder this test staged in /apps; the caller goes with
-        # /apps/.test at the session's end.
-        try:
-            target.ensure_launcher()
-            target.delete_file(f"/apps/{REAL_HANDLER_NAME}")
-        except Exception as e:
-            print(f"could not remove /apps/{REAL_HANDLER_NAME}: {e}")
+        _remove_handler(target)

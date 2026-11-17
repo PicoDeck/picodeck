@@ -84,8 +84,10 @@ static bool opens_has(const ft_handler_t *h, const char *ext) {
   return false;
 }
 
-// "<name>: ext, ext, ..." cut to `maxw` pixels.
+// "<name>: ext, ext, ..." cut to `maxw` pixels, in `n` bytes (NUL included).
 static void app_text(const ft_handler_t *h, char *out, size_t n, int maxw) {
+  if (n == 0)
+    return;
   size_t k = (size_t)snprintf(out, n, "%s: ", app_name(h));
   if (k >= n)  // a long name: snprintf returns the length it wanted
     k = n - 1;
@@ -108,6 +110,13 @@ static void app_text(const ft_handler_t *h, char *out, size_t n, int maxw) {
     k--;
     out[k] = '\0';
     if (display_text_width(out) + display_text_width("...") <= maxw) {
+      // "..." and its NUL need k + 4 <= n; k can be n - 2 here (a long name
+      // filled the buffer, and a narrow "..." fits after one wide character).
+      if (k + 4 > n) {
+        if (n < 4)
+          return;  // no room for "...": the cut text, terminated at k
+        k = n - 4;
+      }
       memcpy(out + k, "...", 4);
       return;
     }
