@@ -24,10 +24,13 @@ bool open_session_init(void);      // one umm block, once per boot (idempotent);
 void open_session_reset(void);     // empty list, no request
 bool open_session_set_request(const open_hop_t *next);   // replaces a pending one; false before init
 // The same, recording how long after its app started the request was made
-// (the session's guard against apps that keep opening each other, launcher.c).
-// set_request records 0: "at once".
-bool open_session_set_request_after(const open_hop_t *next, uint32_t ms_after_start);
+// and whether input reached that app before it (the session's guard against
+// apps that keep opening each other, launcher.c). set_request records 0 and
+// no input: "at once", which the guard counts.
+bool open_session_set_request_after(const open_hop_t *next, uint32_t ms_after_start,
+                                    bool input_since_start);
 uint32_t open_session_request_ms(void);  // the last request's, taken or not; 0 for none
+bool open_session_request_input(void);   // the last request's; false for none
 bool open_session_take_request(open_hop_t *out);         // false when none
 bool open_session_pending(void);
 void open_session_push_return(const open_hop_t *hop);    // full: the oldest entry is dropped

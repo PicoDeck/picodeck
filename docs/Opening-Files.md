@@ -78,7 +78,7 @@ The firmware keeps a list of the apps to return to, 4 deep, in RAM only: after a
 
 Two things end a chain early and go straight back to the launcher:
 - **The system menu key**, pressed while one app hands over to the next.
-- **Apps that keep opening each other**: 8 opens in a row, each made within 2 seconds of its app's start (an app that calls `sys.open` as soon as it starts, every time). The firmware shows "Stopped: apps kept opening each other" and records it in `/system/error.log`. Open files in answer to the player, not unconditionally at start.
+- **Apps that keep opening each other**: 8 opens in a row, each made within 2 seconds of its app's start with no key or button pressed in that app (an app that calls `sys.open` as soon as it starts, every time). The firmware shows "Stopped: apps kept opening each other" and records it in `/system/error.log`. An open the player asked for, with a key pressed in that app, is never counted, however quick. Open files in answer to the player, not unconditionally at start.
 
 An app returned to is started afresh (a new Lua state, as at any launch) with:
 

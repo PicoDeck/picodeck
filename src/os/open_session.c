@@ -11,6 +11,7 @@ typedef struct {
   bool pending;
   open_hop_t request;
   uint32_t request_ms;                 // how long after its app's start it was made
+  bool request_input;                  // input reached that app before it
   open_hop_t cur, next;                // the launcher's scratch (open_session_cur/next)
 } session_t;
 
@@ -30,19 +31,22 @@ void open_session_reset(void) {
   s_s->pending = false;
 }
 
-bool open_session_set_request_after(const open_hop_t *next, uint32_t ms_after_start) {
+bool open_session_set_request_after(const open_hop_t *next, uint32_t ms_after_start,
+                                    bool input_since_start) {
   if (!s_s || !next) return false;
   s_s->request = *next;
   s_s->request_ms = ms_after_start;
+  s_s->request_input = input_since_start;
   s_s->pending = true;
   return true;
 }
 
 bool open_session_set_request(const open_hop_t *next) {
-  return open_session_set_request_after(next, 0);
+  return open_session_set_request_after(next, 0, false);
 }
 
 uint32_t open_session_request_ms(void) { return s_s ? s_s->request_ms : 0; }
+bool open_session_request_input(void) { return s_s && s_s->request_input; }
 
 bool open_session_take_request(open_hop_t *out) {
   if (!s_s || !s_s->pending) return false;

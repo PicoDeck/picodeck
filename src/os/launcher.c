@@ -833,8 +833,6 @@ static void launcher_refuse(const app_entry_t *app, const char *title,
 // idx is the s_apps index, -1 for a hidden one, for the log only).
 static bool run_app_entry(app_entry_t *app, int idx) {
   s_running_app_name = app->name;
-  s_app_launch_time_ms = to_ms_since_boot(get_absolute_time());
-  sim_app_outcome_begin(app->name, app->id);
 
   // A launch is activity: lights a dimmed panel and restarts the idle timer.
   // A key or pad launch finds the screen awake already (what woke it was
@@ -843,6 +841,10 @@ static bool run_app_entry(app_entry_t *app, int idx) {
   // than in the dev command, so that no way in can miss it and a refusal
   // below shows its reason on a lit panel.
   idle_dim_note_activity();
+  // The start is read after that note, so that only activity after the start
+  // is newer than it (launcher_app_input_since_start).
+  s_app_launch_time_ms = to_ms_since_boot(get_absolute_time());
+  sim_app_outcome_begin(app->name, app->id);
 
   // Free any PSRAM used by the MP3 player (from a previous Lua app)
   // so we have maximum memory for the next app.
@@ -1013,12 +1015,14 @@ static bool run_app_entry(app_entry_t *app, int idx) {
 // between two apps (the player's way out of a chain). And apps that keep
 // opening each other at once: an app that calls sys.open at every start asks
 // before its first service pass, so not even the system menu can open, and
-// the chain would never end. SESSION_FAST_MAX requests in a row each made
-// within SESSION_FAST_MS of its app's start stop it, with the launcher's
-// refusal screen and an error.log entry. Only a slower request resets the
-// count: a return makes none, so caller -> handler -> caller ... counts too.
-// A person choosing files is slower than that; a File Manager session is
-// otherwise unbounded.
+// the chain would never end. A request is fast when it is made within
+// SESSION_FAST_MS of its app's start and no input reached that app since it
+// started (launcher_app_input_since_start); SESSION_FAST_MAX fast requests in
+// a row stop the session, with the launcher's refusal screen and an error.log
+// entry. Any other request resets the count. A return makes none, so
+// caller -> handler -> caller ... counts too. A stuck loop has no input; a
+// person driving the trip, however quick, presses a key in the app that asks
+// (Enter on a file), so a File Manager session stays unbounded.
 #define SESSION_FAST_MS 2000u
 #define SESSION_FAST_MAX 8
 _Static_assert(SESSION_FAST_MAX == 8 && SESSION_FAST_MS == 2000u,
@@ -1068,7 +1072,7 @@ static void __attribute__((noinline)) session_stop_looping(const app_entry_t *ap
   crashlog_describe_heap(heap, sizeof(heap));
   launcher_refuse(app, "Stopped: apps kept opening each other",
                   "apps kept opening each other",
-                  "8 opens in a row, each within 2 s of its app's start", heap,
+                  "8 opens in a row, each in 2 s with no key pressed", heap,
                   "Back to the launcher.");
 }
 
@@ -1105,7 +1109,7 @@ static bool run_session(app_entry_t *first, int idx, const char *file) {
     }
     bool returning;
     if (open_session_take_request(next)) {
-      if (open_session_request_ms() >= SESSION_FAST_MS) {
+      if (open_session_request_ms() >= SESSION_FAST_MS || open_session_request_input()) {
         fast = 0;
       } else if (++fast >= SESSION_FAST_MAX) {
         session_end();
@@ -1672,6 +1676,11 @@ const char *launcher_app_path(const char *id) {
 
 const char* launcher_get_running_app_name(void) {
   return (const char*)s_running_app_name;
+}
+
+bool launcher_app_input_since_start(void) {
+  uint32_t t = s_app_launch_time_ms;
+  return t != 0 && (int32_t)(idle_dim_last_activity_ms() - t) > 0;
 }
 
 uint32_t launcher_get_app_uptime_ms(void) {

@@ -435,6 +435,7 @@ def _cycling(sd):
 
 
 def test_apps_that_keep_opening_each_other_are_stopped(sim_factory, test_sd_card):
+    """Nobody presses anything: eight opens in a row, each at once, stop it."""
     sd = test_sd_card
     _cycling(sd)
     sim = sim_factory(sd)
@@ -460,11 +461,56 @@ def test_menu_key_ends_a_session_that_keeps_opening(sim_factory, test_sd_card):
     _cycling(sd)
     sim = sim_factory(sd)
     sim.launch_app("caller")
-    sim.wait_for_log(r"^\[LAUNCHER\] Opening ", timeout=20, src="os")
-    sim.keypress("f10")                  # latched until the next hop's start
+    # The caller's own open: the press is latched before hand_a's first start
+    # (an app's service pass raises its exit before it looks at the menu key),
+    # and the next pass between two apps takes it.
+    sim.wait_for_log(r"^\[OPEN\] \.aa -> com\.test\.hand_a$", timeout=20, src="os")
+    sim.keypress("f10")
     sim.wait_for_exit(timeout=30)
     assert _os(sim, "[LAUNCHER] Session ended: ") == [
         "[LAUNCHER] Session ended: menu key"]
     starts = [n for n in _nodes(sim) if n.startswith("hand_a start")]
-    assert 1 <= len(starts) < 7
+    assert len(starts) < 7
     assert SimTarget(sim).status()["app"] == "launcher"
+
+
+def _wait_count(sim, text, n, timeout=20):
+    deadline = time.monotonic() + timeout
+    while _nodes(sim).count(text) < n:
+        assert time.monotonic() < deadline, f"{text!r} seen {_nodes(sim).count(text)} of {n} times"
+        time.sleep(0.02)
+
+
+def test_a_quick_person_is_never_stopped(sim_factory, test_sd_card):
+    """A File Manager trip at speed: Enter on a file within 2 s of every
+    restart, the viewer left at once (it opens nothing), ten times. Each open
+    follows a key pressed in the app that asks, so none counts towards the
+    loop guard and the trip ends as the person ends it."""
+    sd = test_sd_card; _file(sd, "files/x.aa")
+    wait = ('local input = picocalc.input\n'
+            'picocalc.sys.log("NODE caller wait")\n'
+            'while true do\n'
+            '  input.update()\n'
+            '  local p = input.getButtonsPressed()\n'
+            '  if p & input.BTN_ESC ~= 0 then break end\n'
+            '  if p & input.BTN_ENTER ~= 0 then ' + OPEN("caller", "/files/x.aa") + ' end\n'
+            '  picocalc.sys.sleep(10)\n'
+            'end\n')
+    _caller(sd, wait, back=wait)
+    _handler(sd, "hand_a", ["aa"])
+    sim = sim_factory(sd)
+    sim.launch_app("caller")
+    rounds = 10
+    for i in range(1, rounds + 1):
+        _wait_count(sim, "caller wait", i)
+        sim.keypress("enter")
+        _wait_count(sim, "hand_a end", i)
+    _wait_count(sim, "caller wait", rounds + 1)
+    sim.keypress("esc")
+    sim.wait_for_exit(timeout=30)
+    want = ["caller start file=nil returned=false", "caller wait"]
+    for _ in range(rounds):
+        want += ["hand_a start file=/files/x.aa returned=false", "hand_a end",
+                 "caller start file=nil returned=true", "caller wait"]
+    assert _nodes(sim) == want + ["caller end"]
+    assert _os(sim, "[LAUNCHER] Session ended: ") == []

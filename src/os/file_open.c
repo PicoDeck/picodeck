@@ -169,9 +169,11 @@ file_open_status_t file_open_request(const char *path, unsigned flags, char *why
   }
   open_log("[OPEN] .%s -> %s", ext, id);
   ft_store_free(store);  // h[] points into the launcher's table, not the store
-  // With how long after its app's start it was made: the session stops apps
-  // that keep opening each other at once (launcher.c, run_session).
-  if (!open_session_set_request_after(&hop, launcher_get_app_uptime_ms()))
+  // With how long after its app's start it was made, and whether input came
+  // first: the session stops apps that keep opening each other at once, with
+  // nobody pressing anything (launcher.c, run_session).
+  if (!open_session_set_request_after(&hop, launcher_get_app_uptime_ms(),
+                                      launcher_app_input_since_start()))
     return fail(FILE_OPEN_NO_MEMORY, why, why_len, "out of memory");
   return FILE_OPEN_OK;
 }

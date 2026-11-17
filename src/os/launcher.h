@@ -47,6 +47,12 @@ const char *launcher_app_path(const char *id);
 // Get the name of the currently running app (NULL if no app running)
 const char* launcher_get_running_app_name(void);
 
+// Did input (a key, a char, a pad button or stick: idle dim's activity) come
+// after the running app started? False when none is running. An app's own
+// sys.resetIdleTimer and video playback count too. The open session's guard
+// against apps that keep opening each other uses it.
+bool launcher_app_input_since_start(void);
+
 // Get milliseconds since the current app was launched (0 if no app running)
 uint32_t launcher_get_app_uptime_ms(void);
 
