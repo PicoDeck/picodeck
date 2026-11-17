@@ -17,6 +17,8 @@
 #include "sdcard.h"
 #include "font_registry.h"
 #include "idle_dim.h"
+#include "app_identity.h"
+#include "file_open.h"
 #include "hal/hal_timing.h"
 #include "hardware/clocks.h"
 
@@ -55,6 +57,26 @@ bool sim_native_should_exit(void) {
     bool v = s_exit;
     s_exit = false;
     return v;
+}
+
+// API 12 (sys->openFile/openedFile/wasReturned), as src/main.c's: the same
+// file_open_request, the same exit request on success, the C-owned identity.
+int sim_native_open_file(const char *path, uint32_t flags) {
+    char why[96];
+    if (!path) return FILE_OPEN_BAD_PATH;
+    int st = (int)file_open_request(path, flags, why, sizeof(why));
+    if (st == FILE_OPEN_OK) s_exit = true;
+    return st;
+}
+
+const char *sim_native_opened_file(void) {
+    const app_identity_t *me = app_identity_current();
+    return me && me->opened_file[0] ? me->opened_file : NULL;
+}
+
+bool sim_native_was_returned(void) {
+    const app_identity_t *me = app_identity_current();
+    return me && me->returned;
 }
 
 // ── The host API table for compiled-in native apps ─────────────────────────
@@ -296,6 +318,9 @@ static const picocalc_sys_t s_sys = {
     .getFirmwareId = firmware_id,
     .getClockKhz = sim_native_clock_khz,
     .resetIdleTimer = napi_reset_idle_timer,
+    .openFile = sim_native_open_file,
+    .openedFile = sim_native_opened_file,
+    .wasReturned = sim_native_was_returned,
 };
 
 static const picocalc_input_t s_input = {

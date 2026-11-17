@@ -29,12 +29,14 @@ typedef enum {
 //
 // In order: open_canon (BAD_PATH); the caller must be able to read the path
 // itself (DENIED, before anything about the file is looked at); the file must
-// exist (NOT_FOUND); a folder holding app.json and main.lua/main.elf is an app
-// folder: APP_FOLDER unless the caller has root-filesystem, ID_CLASH for an
-// id the launcher would refuse (invalid or script. reserved: its reason text)
-// or an installed app's with another path, else it runs as that app; any
-// other folder is NOT_A_FILE; it needs an extension
-// (NO_APP); then /system/file-types.json and the launcher's handlers decide
+// exist (NOT_FOUND); the session's block must be there (NO_MEMORY, before any
+// toast, list or store save). A folder holding app.json and main.lua/main.elf
+// is an app folder: APP_FOLDER unless the caller has root-filesystem, BAD_PATH
+// for a path over 127 characters, ID_CLASH for an id the launcher would refuse
+// (invalid or script. reserved: its reason text) or an installed app's with
+// another path, else it runs as that app; any other folder is NOT_A_FILE. A
+// file needs an extension (NO_APP); then NO_MEMORY if the store cannot be
+// made, and /system/file-types.json and the launcher's handlers decide
 // (ft_resolve), without Run script unless the caller has root-filesystem (a
 // sandboxed app could plant a script to reach another script's data): no
 // handler is a toast and NO_APP (a .lua file with Run script dropped and
@@ -42,7 +44,9 @@ typedef enum {
 // (the choice is saved; Esc is CANCELLED). The store is read fresh; one that
 // cannot be read is replaced by an empty one that is never saved. Last, for
 // Run script, the file name and folder must fit an app entry (BAD_PATH) and
-// no listed app may have the id script.<name> (ID_CLASH).
+// no listed app may have the id script.<name> (ID_CLASH); then recording the
+// hop (NO_MEMORY). A native caller counts as having root-filesystem (it has
+// the whole card anyway).
 //
 // Runs on the calling app's stack (the 64 KB Lua stack): it keeps the
 // resolution (~600 B) and the handler list there. Logs `[OPEN] ...` lines to

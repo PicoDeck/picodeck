@@ -519,6 +519,7 @@ void __attribute__((naked)) isr_hardfault(void) {
 #include "core1_stats.h"
 #include "hardware.h"
 #include "os/app_identity.h"
+#include "os/file_open.h"
 #include "os/appconfig.h"
 #include "os/card_files.h"
 #include "os/config.h"
@@ -789,6 +790,43 @@ static void sys_setAudioCallback(void (*cb)(void)) {
   g_native_audio_callback = cb;
 }
 
+// API 12. The values the SDK header gives the app are file_open_status_t's.
+_Static_assert(FILE_OPEN_BAD_PATH == -1, "PCOPEN_ERR_BAD_PATH");
+_Static_assert(FILE_OPEN_DENIED == -2, "PCOPEN_ERR_DENIED");
+_Static_assert(FILE_OPEN_NOT_FOUND == -3, "PCOPEN_ERR_NOT_FOUND");
+_Static_assert(FILE_OPEN_NOT_A_FILE == -4, "PCOPEN_ERR_NOT_A_FILE");
+_Static_assert(FILE_OPEN_NO_APP == -5, "PCOPEN_ERR_NO_APP");
+_Static_assert(FILE_OPEN_CANCELLED == -6, "PCOPEN_ERR_CANCELLED");
+_Static_assert(FILE_OPEN_APP_FOLDER == -7, "PCOPEN_ERR_APP_FOLDER");
+_Static_assert(FILE_OPEN_ID_CLASH == -8, "PCOPEN_ERR_ID_CLASH");
+_Static_assert(FILE_OPEN_NO_MEMORY == -9, "PCOPEN_ERR_NO_MEMORY");
+_Static_assert(FILE_OPEN_SCRIPT_NEEDS_ROOT == -10, "PCOPEN_ERR_SCRIPT_NEEDS_ROOT");
+_Static_assert(FILE_OPEN_ASK == 1u, "PCOPEN_ASK");
+
+// sys->openFile: file_open_request on the app's own stack; accepted means the
+// app must return, so the exit flag is set (the next shouldExit() is true).
+static int sys_openFile(const char *path, uint32_t flags) {
+  char why[96];
+  if (!path)
+    return FILE_OPEN_BAD_PATH;
+  int st = (int)file_open_request(path, flags, why, sizeof(why));
+  if (st == FILE_OPEN_OK)
+    s_native_exit = true;
+  return st;
+}
+
+// The identity is C's: nothing the app writes changes these. The pointer is
+// into it, valid until picodeck_main returns (app_identity_end).
+static const char *sys_openedFile(void) {
+  const app_identity_t *me = app_identity_current();
+  return me && me->opened_file[0] ? me->opened_file : NULL;
+}
+
+static bool sys_wasReturned(void) {
+  const app_identity_t *me = app_identity_current();
+  return me && me->returned;
+}
+
 static picocalc_sys_t s_sys_impl = {
     .getTimeMs = sys_getTimeMs,
     .getTimeUs = sys_getTimeUs,
@@ -804,6 +842,9 @@ static picocalc_sys_t s_sys_impl = {
     .getFirmwareId = firmware_id,
     .getClockKhz = sys_getClockKhz,
     .resetIdleTimer = sys_resetIdleTimer,
+    .openFile = sys_openFile,
+    .openedFile = sys_openedFile,
+    .wasReturned = sys_wasReturned,
 };
 
 static picocalc_wifi_t s_wifi_impl = {
@@ -2255,7 +2296,7 @@ int main(void) {
   g_api.video       = &s_video_impl;
   g_api.modplayer   = &s_modplayer_impl;
   g_api.zip         = &s_zip_impl;
-  g_api.version     = 11; // 11 = gfx3d, sys->getFirmwareId/getClockKhz/resetIdleTimer; 10 = gamepad->getAxis; 9 = gamepad; 8 = TLS verify: http->setInsecure, tcp->connectEx; 7 = video seek/OSD; 6 = fonts; 5 = zip handles
+  g_api.version     = 12; // 12 = sys->openFile/openedFile/wasReturned; 11 = gfx3d, sys->getFirmwareId/getClockKhz/resetIdleTimer; 10 = gamepad->getAxis; 9 = gamepad; 8 = TLS verify: http->setInsecure, tcp->connectEx; 7 = video seek/OSD; 6 = fonts; 5 = zip handles
   g_api.gamepad     = &s_gamepad_impl;
   g_api.gfx3d       = &g_gfx3d_api;
   // fs wired after SD card init

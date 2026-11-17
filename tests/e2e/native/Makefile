@@ -8,6 +8,8 @@
 # one API or emulated-machine behaviour per mode, chosen by the app name),
 # native_gfx3d (gfx3d_probe.c: the 3D table, one behaviour per mode, chosen by the
 # app name), native_libc (libc_probe.c, sdk/native/stubs.c: the C library recipe)
+# native_open_probe (open_probe.c: sys->openFile/openedFile/wasReturned, one
+# behaviour per mode, chosen by the app name)
 # and native_cpp (cpp_probe.cpp: the C++ the docs describe).
 # The outputs are committed so the E2E job needs no ARM toolchain; rebuild
 # and commit them whenever sdk/native/os.h changes, and the pad probe also
@@ -30,6 +32,7 @@ FIDELITY ?= ../fixtures/native_fidelity
 GFX3D    ?= ../fixtures/native_gfx3d
 LIBC     ?= ../fixtures/native_libc
 CPPPROBE ?= ../fixtures/native_cpp
+OPENPROBE ?= ../fixtures/native_open_probe
 GAMES  ?= ../../../apps
 CC       = arm-none-eabi-gcc
 CXX      = arm-none-eabi-g++
@@ -43,7 +46,7 @@ LDFLAGS  = -T $(SDK)/linker.ld -Wl,--entry=picodeck_main -Wl,-pie \
 .PHONY: all clean
 all: $(OUT)/main.elf $(LEAKY)/main.elf $(PADPROBE)/main.elf $(NOPOLL)/main.elf \
      $(DRAWFPS)/main.elf $(EXITPROBE)/main.elf $(LEVELPROBE)/main.elf \
-     $(FIDELITY)/main.elf $(GFX3D)/main.elf $(LIBC)/main.elf $(CPPPROBE)/main.elf
+     $(FIDELITY)/main.elf $(GFX3D)/main.elf $(LIBC)/main.elf $(CPPPROBE)/main.elf $(OPENPROBE)/main.elf
 
 $(OUT)/main.elf: api_probe.c $(SDK)/os.h $(SDK)/app_abi.h $(SDK)/linker.ld
 	@mkdir -p $(OUT)
@@ -89,6 +92,10 @@ $(LIBC)/main.elf: libc_probe.c $(SDK)/stubs.c $(SDK)/os.h $(SDK)/app_abi.h $(SDK
 	@mkdir -p $(LIBC)
 	$(CC) $(CFLAGS) -fno-builtin libc_probe.c $(SDK)/stubs.c $(LDFLAGS) -lc -lm -lgcc -o $@
 
+$(OPENPROBE)/main.elf: open_probe.c $(SDK)/os.h $(SDK)/app_abi.h $(SDK)/linker.ld
+	@mkdir -p $(OPENPROBE)
+	$(CC) $(CFLAGS) open_probe.c $(LDFLAGS) -o $@
+
 $(CPPPROBE)/main.elf: cpp_probe.cpp $(SDK)/os.h $(SDK)/terminal.h $(SDK)/app_abi.h $(SDK)/linker.ld
 	@mkdir -p $(CPPPROBE)
 	$(CXX) $(CFLAGS) -fno-exceptions -fno-rtti -fno-threadsafe-statics -fno-use-cxa-atexit \
@@ -97,4 +104,5 @@ $(CPPPROBE)/main.elf: cpp_probe.cpp $(SDK)/os.h $(SDK)/terminal.h $(SDK)/app_abi
 clean:
 	rm -f $(OUT)/main.elf $(LEAKY)/main.elf $(PADPROBE)/main.elf $(NOPOLL)/main.elf \
 	      $(DRAWFPS)/main.elf $(EXITPROBE)/main.elf $(LEVELPROBE)/main.elf \
-	      $(FIDELITY)/main.elf $(GFX3D)/main.elf $(LIBC)/main.elf $(CPPPROBE)/main.elf
+	      $(FIDELITY)/main.elf $(GFX3D)/main.elf $(LIBC)/main.elf $(CPPPROBE)/main.elf \
+	      $(OPENPROBE)/main.elf

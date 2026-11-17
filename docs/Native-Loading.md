@@ -171,6 +171,26 @@ Every firmware that has `api->version` (v0.0.8 on) has these tables, so they nee
 - `sys->getClockKhz()`: the system clock now, which [`system_clock_khz`](App-Json-Reference.md#system_clock_khz) and video playback change. The simulator always says 125000.
 - `sys->resetIdleTimer()`: as [`picocalc.sys.resetIdleTimer`](API-System-and-Config.md). An app that shows moving pictures with no keys pressed calls it each frame, or the screen dims after 60 s.
 
+#### Version 12 additions (`api->version >= 12`)
+
+Three calls join the end of `picocalc_sys_t`, so an older table does not have them. They open a file in another app, as [`picocalc.sys.open`](API-System-and-Config.md#picocalcsysopenpath--opts) does for Lua; [Opening Files](Opening-Files.md) says how the firmware chooses the app, shows "Open with…" and brings your app back.
+
+- `int sys->openFile(const char *path, uint32_t flags)`: `flags` is `PCOPEN_ASK` (always show "Open with…") or 0. It returns 0 when the open is accepted. **Then return from `picodeck_main`**: `shouldExit()` is true from the next call, and the firmware starts the other app once you have returned (an app that ignores it just keeps running, and the other app waits). Any other return is an error and nothing has changed, so your app goes on.
+- `const char *sys->openedFile(void)`: the file this app was started with (an absolute path, as the firmware canonicalised it), or `NULL` when it was started without one. The string is valid until `picodeck_main` returns; copy it to keep it.
+- `bool sys->wasReturned(void)`: true when the app was started again after an app it opened a file in ended, rather than fresh. Save your place before `openFile` and restore it here.
+
+The errors are `PCOPEN_ERR_BAD_PATH` (-1), `_DENIED` (-2), `_NOT_FOUND` (-3), `_NOT_A_FILE` (-4), `_NO_APP` (-5, no app opens that type), `_CANCELLED` (-6, Esc in "Open with…"), `_APP_FOLDER` (-7), `_ID_CLASH` (-8), `_NO_MEMORY` (-9) and `_SCRIPT_NEEDS_ROOT` (-10), the same values as the `sys.open` reasons in order. A native app has the whole card, so the checks that keep a sandboxed Lua app from opening an app folder or running a `.lua` script do not apply to it.
+
+```c
+if (api->version >= 12) {
+    const char *file = api->sys->openedFile();    // NULL: started without a file
+    if (api->sys->wasReturned()) { /* restore the saved place */ }
+    ...
+    if (api->sys->openFile("/music/a.mp3", 0) == 0)
+        return;                                    // the firmware takes it from here
+}
+```
+
 #### What each version added
 
 The `api->version` field indicates which additions are present:
@@ -185,6 +205,7 @@ The `api->version` field indicates which additions are present:
 - `9` — `api->gamepad` (`getButtons`/`getButtonsPressed`/`getButtonsReleased`/`getLabel`, `PAD_*`)
 - `10` — `api->gamepad->getAxis` (`AXIS_*`: analog sticks and triggers)
 - `11` — `api->gfx3d` (textured 3D renderer); `sys->getFirmwareId`, `sys->getClockKhz`, `sys->resetIdleTimer`
+- `12` — `sys->openFile`, `sys->openedFile`, `sys->wasReturned` (opening files)
 
 #### Which firmware has which version
 

@@ -380,7 +380,7 @@ enum {
     SLOT_FS_BROWSE,
     SLOT_FS_END,
 
-    // picocalc_sys_t (14 functions)
+    // picocalc_sys_t (17 functions)
     SLOT_SYS_GET_TIME_MS = SLOT_FS_END,
     SLOT_SYS_GET_TIME_US,
     SLOT_SYS_REBOOT,
@@ -395,6 +395,9 @@ enum {
     SLOT_SYS_GET_FIRMWARE_ID,    // API v11
     SLOT_SYS_GET_CLOCK_KHZ,
     SLOT_SYS_RESET_IDLE_TIMER,
+    SLOT_SYS_OPEN_FILE,          // API v12
+    SLOT_SYS_OPENED_FILE,
+    SLOT_SYS_WAS_RETURNED,
     SLOT_SYS_END,
 
     // picocalc_audio_t (6 functions)
@@ -1476,6 +1479,31 @@ static void tramp_sys_get_clock_khz(uc_engine *uc) {
 static void tramp_sys_reset_idle_timer(uc_engine *uc) {
     (void)uc;
     idle_dim_note_activity();
+}
+
+// API v12. openFile: the guest's path string, file_open_request's status back
+// (and the exit request on 0, in sim_native_open_file).
+static void tramp_sys_open_file(uc_engine *uc) {
+    char *path = uc_read_string(uc, read_reg(uc, UC_ARM_REG_R0));
+    uint32_t flags = read_reg(uc, UC_ARM_REG_R1);
+    write_reg(uc, UC_ARM_REG_R0, (uint32_t)sim_native_open_file(path, flags));
+}
+
+// The identity's string, copied once per launch into guest memory just past
+// the label area (the arena wraps, so it could be overwritten under the app).
+static uint32_t s_opened_emu, s_opened_area;
+static void tramp_sys_opened_file(uc_engine *uc) {
+    const char *f = sim_native_opened_file();
+    if (!f) { write_reg(uc, UC_ARM_REG_R0, 0); return; }
+    if (!s_opened_emu) {
+        s_opened_emu = s_opened_area;
+        uc_mem_write(uc, s_opened_emu, f, strlen(f) + 1);
+    }
+    write_reg(uc, UC_ARM_REG_R0, s_opened_emu);
+}
+
+static void tramp_sys_was_returned(uc_engine *uc) {
+    write_reg(uc, UC_ARM_REG_R0, sim_native_was_returned() ? 1 : 0);
 }
 
 // ── Native-app system-menu items ────────────────────────────────────────
@@ -3422,6 +3450,9 @@ void unicorn_tramp_init(uc_engine *uc) {
     s_dispatch[SLOT_SYS_GET_FIRMWARE_ID]   = tramp_sys_get_firmware_id;
     s_dispatch[SLOT_SYS_GET_CLOCK_KHZ]     = tramp_sys_get_clock_khz;
     s_dispatch[SLOT_SYS_RESET_IDLE_TIMER]  = tramp_sys_reset_idle_timer;
+    s_dispatch[SLOT_SYS_OPEN_FILE]         = tramp_sys_open_file;
+    s_dispatch[SLOT_SYS_OPENED_FILE]       = tramp_sys_opened_file;
+    s_dispatch[SLOT_SYS_WAS_RETURNED]      = tramp_sys_was_returned;
 
     // Audio
     s_dispatch[SLOT_AUDIO_PLAY_TONE]    = tramp_audio_play_tone;
@@ -3803,7 +3834,7 @@ void unicorn_build_api_struct(uc_engine *uc, uint32_t api_base, uint32_t tramp_b
     uint32_t fs_count = SLOT_FS_END - SLOT_FS_OPEN;
     sub_base = write_func_table(uc, sub_base, tramp_base, SLOT_FS_OPEN, fs_count);
 
-    // picocalc_sys_t (14 function pointers)
+    // picocalc_sys_t (17 function pointers)
     uint32_t sys_addr = sub_base;
     uint32_t sys_count = SLOT_SYS_END - SLOT_SYS_GET_TIME_MS;
     sub_base = write_func_table(uc, sub_base, tramp_base, SLOT_SYS_GET_TIME_MS, sys_count);
@@ -3898,6 +3929,8 @@ void unicorn_build_api_struct(uc_engine *uc, uint32_t api_base, uint32_t tramp_b
     s_label_count = 0;
     s_label_next = sub_base;
     s_label_end = sub_base + LABEL_AREA_SIZE;
+    s_opened_area = s_label_end;  // openedFile's copy (OPEN_PATH_MAX bytes)
+    s_opened_emu = 0;
 
     printf("[UNICORN] API sub-tables written, total %u bytes at 0x%08x..0x%08x\n",
            sub_base - api_base, api_base, sub_base);
@@ -3953,9 +3986,9 @@ void unicorn_build_api_struct(uc_engine *uc, uint32_t api_base, uint32_t tramp_b
     write32(uc, api_base + 64, video_addr);
     write32(uc, api_base + 68, modplayer_addr);
     write32(uc, api_base + 72, zip_addr);
-    write32(uc, api_base + 76, 11);  // version = 11 (gfx3d, sys->getFirmwareId/getClockKhz/resetIdleTimer; 10 = gamepad->getAxis; 9 = gamepad; 8 = http->setInsecure, tcp->connectEx; matches src/main.c g_api.version)
+    write32(uc, api_base + 76, 12);  // version = 12 (sys->openFile/openedFile/wasReturned; 11 = gfx3d, sys->getFirmwareId/getClockKhz/resetIdleTimer; 10 = gamepad->getAxis; 9 = gamepad; 8 = http->setInsecure, tcp->connectEx; matches src/main.c g_api.version)
     write32(uc, api_base + 80, gamepad_addr);
     write32(uc, api_base + 84, gfx3d_addr);
 
-    printf("[UNICORN] PicoCalcAPI struct at 0x%08x, version=11\n", api_base);
+    printf("[UNICORN] PicoCalcAPI struct at 0x%08x, version=12\n", api_base);
 }

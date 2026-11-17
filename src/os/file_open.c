@@ -121,8 +121,16 @@ file_open_status_t file_open_request(const char *path, unsigned flags, char *why
 
   // The caller hands over only what it could read itself (spec 6.2), and
   // learns nothing else about a path it may not read.
+  // A native app already has the whole card (spec 6.2: the app-folder rule
+  // is for Lua callers), so it counts as root-filesystem here: for the read
+  // rule, the app-folder rule and Run script. Set on this copy only; the Lua
+  // sandbox's access (app_identity_access) is untouched.
   fs_access_t access;
   app_identity_access(&access);
+  const app_identity_t *me = app_identity_current();
+  const bool root = me && (me->root_fs || me->is_native);
+  if (root)
+    access.root_fs = true;
   if (open_check(&access, canon, false) != OPEN_CHECK_OK)
     return fail(FILE_OPEN_DENIED, why, why_len, "permission denied");
 
@@ -160,8 +168,7 @@ file_open_status_t file_open_request(const char *path, unsigned flags, char *why
   bool script_dropped = false;
   bool script_was_default = false;  // of the full list: the hidden default
   ft_resolution_t res;
-  const app_identity_t *me = app_identity_current();
-  if (!(me && me->root_fs) && n > 0 && strcmp(h[n - 1].id, FT_RUN_SCRIPT_ID) == 0) {
+  if (!root && n > 0 && strcmp(h[n - 1].id, FT_RUN_SCRIPT_ID) == 0) {
     if (strcmp(ext, "lua") == 0) {  // Run script handles only lua
       ft_resolve(store, h, n, ext, false, &res);
       if (res.verdict == FT_USE)

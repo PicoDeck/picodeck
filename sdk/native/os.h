@@ -26,7 +26,22 @@ extern "C" {
 // The API version this header describes. A program built against it can still
 // run on older firmware, so test api->version at run time before using anything
 // newer than that firmware has (see the version comment in PicoCalcAPI below).
-#define PICODECK_API_VERSION 11
+#define PICODECK_API_VERSION 12
+
+// --- sys->openFile (API version 12) -----------------------------------------
+// flags for openFile, and its error returns (0 is accepted). Same values as
+// the firmware's file_open_status_t.
+#define PCOPEN_ASK 1u                  // always show "Open with..."
+#define PCOPEN_ERR_BAD_PATH -1
+#define PCOPEN_ERR_DENIED -2
+#define PCOPEN_ERR_NOT_FOUND -3
+#define PCOPEN_ERR_NOT_A_FILE -4
+#define PCOPEN_ERR_NO_APP -5           // no app opens that type
+#define PCOPEN_ERR_CANCELLED -6        // the user pressed Esc in "Open with..."
+#define PCOPEN_ERR_APP_FOLDER -7
+#define PCOPEN_ERR_ID_CLASH -8
+#define PCOPEN_ERR_NO_MEMORY -9
+#define PCOPEN_ERR_SCRIPT_NEEDS_ROOT -10
 
 // --- Colours ----------------------------------------------------------------
 // Colour arguments are RGB565 in host byte order. PC_RGB565 takes 8-bit
@@ -344,6 +359,22 @@ typedef struct {
     const char *(*getFirmwareId)(void);  // source revision, e.g. "b3881b9" or "b3881b9-dirty"
     uint32_t    (*getClockKhz)(void);    // the system clock now
     void        (*resetIdleTimer)(void); // as picocalc.sys.resetIdleTimer
+    // --- API version 12 (check api->version >= 12 first) ---
+    // Hand a file to the app that opens it, as picocalc.sys.open: the caller
+    // check, "Open with..." and the stored choice are the launcher's. `flags`:
+    // PCOPEN_ASK or 0. Returns 0 when accepted: the app must now return from
+    // picodeck_main (its next shouldExit() returns true); anything else
+    // is a PCOPEN_ERR_* and nothing has changed. A native app counts as having
+    // root-filesystem (it has the whole card), so it may also open an app
+    // folder or run a .lua script.
+    int         (*openFile)(const char *path, uint32_t flags);
+    // The file this app was started with (an absolute path), or NULL when it
+    // was started without one. Valid until picodeck_main returns; copy it to
+    // keep it.
+    const char *(*openedFile)(void);
+    // True when the app was started again for the app it opened a file in
+    // (its own earlier openFile came back), not fresh.
+    bool        (*wasReturned)(void);
 } picocalc_sys_t;
 
 // --- Audio ------------------------------------------------------------------
@@ -996,6 +1027,7 @@ typedef struct PicoCalcAPI {
                                              // 9=gamepad
                                              // 10=gamepad->getAxis (AXIS_*)
                                              // 11=gfx3d, sys->getFirmwareId/getClockKhz/resetIdleTimer
+                                             // 12=sys->openFile/openedFile/wasReturned
     // --- API version 9: fields after `version` (check it first) ---
     const picocalc_gamepad_t     *gamepad;     // logical gamepad (PAD_*)
     // --- API version 11 ---
