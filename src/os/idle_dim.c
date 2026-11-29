@@ -83,3 +83,5 @@ void idle_dim_poll(void) {
 }
 
 bool idle_dim_is_dimmed(void) { return s_dimmed; }
+
+uint32_t idle_dim_last_activity_ms(void) { return s_last_activity_ms; }

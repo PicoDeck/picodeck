@@ -61,6 +61,9 @@ picodeck_unit_test(test_font SOURCES ${SRC}/fonts/font.c ${SRC}/fonts/font_6x8.c
                    ${SRC}/fonts/font_8x12.c INCLUDES ${SRC}/fonts)
 picodeck_unit_test(test_elf_plan SOURCES ${SRC}/os/elf_plan.c)
 picodeck_unit_test(test_fs_path SOURCES ${SRC}/os/fs_path.c)
+picodeck_unit_test(test_open_session SOURCES ${SRC}/os/open_session.c ${SRC}/os/fs_path.c
+                   ${SRC}/os/mv_path.c ${CMAKE_CURRENT_SOURCE_DIR}/fakes/umm_fake.c
+                   INCLUDES ${PICODECK_ROOT}/simulator/stubs ${SRC}/os)
 picodeck_unit_test(test_app_manifest SOURCES ${SRC}/os/app_manifest.c)
 picodeck_unit_test(test_wav SOURCES ${SRC}/drivers/wav.c INCLUDES ${SRC}/drivers)
 # QOA probing/decode for the fileplayer, against the vendored reference
@@ -267,6 +270,9 @@ picodeck_unit_test(test_config SOURCES ${SRC}/os/config.c ${SD_FAKE}
                 INCLUDES ${SD_INCLUDES})
 picodeck_unit_test(test_appconfig SOURCES ${SRC}/os/appconfig.c ${SD_FAKE}
                 INCLUDES ${SD_INCLUDES})
+# File types: per-type choices, first sight, resolution, /system/file-types.json.
+picodeck_unit_test(test_file_types SOURCES ${SRC}/os/file_types.c
+                ${SRC}/os/app_manifest.c ${SD_FAKE} INCLUDES ${SD_INCLUDES})
 # The files the firmware owns on the card (issue #92): written at boot.
 picodeck_unit_test(test_card_files SOURCES ${SRC}/os/card_files.c ${SD_FAKE}
                 INCLUDES ${FEEDCOUNT} ${SD_INCLUDES})
@@ -277,6 +283,7 @@ picodeck_unit_test(test_gamepad_map SOURCES ${SRC}/os/gamepad_map.c ${SD_FAKE}
 picodeck_unit_test(test_gamepad_edit SOURCES ${SRC}/os/gamepad_edit.c
                 ${SRC}/os/gamepad_map.c ${SD_FAKE} INCLUDES ${SD_INCLUDES})
 picodeck_unit_test(test_app_files SOURCES ${SRC}/os/app_identity.c
+                ${SRC}/os/open_session.c ${SRC}/os/fs_path.c ${SRC}/os/mv_path.c
                 ${SRC}/os/app_manifest.c ${SRC}/os/appconfig.c ${SD_FAKE}
                 INCLUDES ${SD_INCLUDES})
 if(NOT EXISTS "${CMAKE_BINARY_DIR}/generated/miniz/miniz_export.h")

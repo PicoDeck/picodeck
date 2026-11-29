@@ -17,6 +17,7 @@
 #include "os/core0_idle.h"
 #include "os/idle_dim.h"
 #include "os/launcher.h"
+#include "os/open_session.h"
 #include "os/lua_psram_alloc.h"
 #include "os/screenshot.h"
 #include "os/serial_frame.h"
@@ -447,9 +448,17 @@ static char *h_launch_app(const char *params) {
     if (!name[0]) {
         return strdup("{\"jsonrpc\":\"2.0\",\"error\":{\"code\":-32602,\"message\":\"name required\"}}");
     }
+    // Optional "file": the file to open the app with.  Canonicalised here, so
+    // a bad path is refused before anything is queued.
+    char file_in[OPEN_PATH_MAX + 64] = {0};
+    char file[OPEN_PATH_MAX] = {0};
+    if (json_get_str(params, "file", file_in, sizeof(file_in)) && file_in[0]) {
+        if (strlen(file_in) >= OPEN_PATH_MAX || !open_canon(file_in, file))
+            return strdup("{\"jsonrpc\":\"2.0\",\"error\":{\"code\":-32602,\"message\":\"bad path\"}}");
+    }
     const char *running = launcher_get_running_app_name();
     bool busy = running && running[0];
-    uint32_t launch_id = sim_launch_request(name, NULL);
+    uint32_t launch_id = sim_launch_request_file(name, file[0] ? file : NULL, NULL);
     char buf[128];
     snprintf(buf, sizeof(buf),
              "{\"jsonrpc\":\"2.0\",\"result\":{\"queued\":true,\"busy\":%s,"

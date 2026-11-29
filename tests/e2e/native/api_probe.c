@@ -18,7 +18,10 @@
 //     label kept from startup still reads the same after many more calls
 //     (on the device the names are flash strings);
 //   - the gfx3d table (API version 11, after `gamepad`). What is in it is
-//     tests/e2e/native/gfx3d_probe.c's.
+//     tests/e2e/native/gfx3d_probe.c's;
+//   - sys->openedFile / wasReturned (API version 12, after resetIdleTimer):
+//     "PROBE open file=<path or -> returned=<0|1>", read only when
+//     api->version says they are there.
 // It also logs one "PERF ..." line (not a PROBE line) for
 // test_native.py::test_native_app_does_not_inherit_perf_pacing: the state
 // perf->getFPS() and an unpaced perf->endFrame() see at app start.
@@ -100,6 +103,11 @@ void picodeck_main(const PicoCalcAPI *api, const char *app_dir,
             (unsigned)v[0].u, (unsigned)v[1].u, (unsigned)v[2].u,
             (unsigned)v[3].u, (unsigned)v[4].u, (unsigned)v[5].u,
             (unsigned)v[6].u);
+    }
+    if (api->version >= 12) {
+        const char *f = api->sys->openedFile();
+        log("PROBE open file=%s returned=%d", f ? f : "-",
+            api->sys->wasReturned() ? 1 : 0);
     }
     log("PROBE done");
 }

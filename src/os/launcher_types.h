@@ -24,8 +24,14 @@ typedef struct {
     bool has_audio;                // "audio" requirement
     char requirements[128];        // every requirement name, folded and
                                    // space-separated ("http audio ...")
+    char opens[144];               // file extensions the app opens, from the
+                                   // "opens" array: folded, no dot, 1-8 chars
+                                   // of [a-z0-9_-], space-separated, at most
+                                   // 16 ("mp3 wav"); see app_manifest.h
     uint32_t system_clock_khz;     // Optional overclock (0 = use system default)
     uint32_t min_psram_kb;         // Optional: largest contiguous PSRAM block the
                                    // app needs to start (0 = no check)
+    char main_file[64];            // the Lua file to run in `path`; "" means main.lua
+    bool is_script;                // a loose .lua file run by Run script
     void *icon;                    // pc_image_t*, loaded from icon.png/bmp, NULL if absent
 } app_entry_t;

@@ -337,6 +337,22 @@ typedef struct {
     const char *(*getFirmwareId)(void);  // source revision, e.g. "b3881b9" or "b3881b9-dirty"
     uint32_t    (*getClockKhz)(void);    // the system clock now
     void        (*resetIdleTimer)(void); // as picocalc.sys.resetIdleTimer
+    // --- API version 12 (check api->version >= 12 first) ---
+    // Hand a file to the app that opens it, as picocalc.sys.open: the caller
+    // check, "Open with..." and the stored choice are the launcher's. `flags`:
+    // PCOPEN_ASK or 0. Returns 0 when accepted: the app must now return from
+    // picodeck_main (its next shouldExit() returns true); anything else
+    // is a PCOPEN_ERR_* and nothing has changed. A native app counts as having
+    // root-filesystem (it has the whole card), so it may also open an app
+    // folder or run a .lua script.
+    int         (*openFile)(const char *path, uint32_t flags);
+    // The file this app was started with (an absolute path), or NULL when it
+    // was started without one. Valid until picodeck_main returns; copy it to
+    // keep it.
+    const char *(*openedFile)(void);
+    // True when the app was started again for the app it opened a file in
+    // (its own earlier openFile came back), not fresh.
+    bool        (*wasReturned)(void);
 } picocalc_sys_t;
 
 // --- Audio ------------------------------------------------------------------
@@ -955,6 +971,7 @@ typedef struct PicoCalcAPI {
                                              // 9=gamepad
                                              // 10=gamepad->getAxis (AXIS_*)
                                              // 11=gfx3d, sys->getFirmwareId/getClockKhz/resetIdleTimer
+                                             // 12=sys->openFile/openedFile/wasReturned
     // --- API version 9: fields after `version` (check it first) ---
     const picocalc_gamepad_t     *gamepad;     // logical gamepad (PAD_*)
     // --- API version 11 ---

@@ -22,6 +22,14 @@ bool sim_native_should_exit(void);
 // audiostat does (125 MHz). Nothing here changes with system_clock_khz.
 uint32_t sim_native_clock_khz(void);
 
+// A native app's sys->openFile / openedFile / wasReturned (API 12), as
+// src/main.c's: openFile returns file_open_request's status and, on 0, makes
+// the next sim_native_should_exit() true. openedFile is NULL for no file and
+// points into the app's identity (valid until it returns).
+int sim_native_open_file(const char *path, uint32_t flags);
+const char *sim_native_opened_file(void);
+bool sim_native_was_returned(void);
+
 // Around one native app run: each clears the exit request.
 void sim_native_app_begin(void);
 void sim_native_app_end(void);

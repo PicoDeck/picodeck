@@ -184,8 +184,8 @@ def _dev_mode(target) -> bool:
 
 
 def _bt_available(target) -> bool:
-    """Whether Settings has its Bluetooth row (between Controls and Time
-    zone): the firmware's `bt` dev command says (older builds lack it)."""
+    """Whether Settings has its Bluetooth row (between Controls and Default
+    apps): the firmware's `bt` dev command says (older builds lack it)."""
     try:
         return any("available=1" in ln for ln in target.command("bt"))
     except Exception:
@@ -193,9 +193,9 @@ def _bt_available(target) -> bool:
 
 
 # Settings rows: Brightness, Battery %, Show FPS, Controls, [Bluetooth,]
-# Time zone, ... (the Bluetooth row only where it is available).
+# Default apps, Time zone, ... (the Bluetooth row only where it is available).
 def _downs_to_time_zone(target) -> int:
-    return 5 if _bt_available(target) else 4
+    return 6 if _bt_available(target) else 5
 
 
 def _into_settings(target):
@@ -309,7 +309,7 @@ def test_menu_key_closes_the_whole_menu_from_settings(target, how, pad_cleanup):
 @both
 @pytest.mark.parametrize("how", INPUTS)
 def test_menu_key_cancels_a_modal_the_menu_opened(target, how, pad_cleanup):
-    """The time-zone picker (Settings, after Bluetooth where it is) is a
+    """The time-zone picker (Settings, after Default apps) is a
     modal of the menu's own: the menu key cancels it like Esc, and takes the
     press, so it neither waits to act after the picker nor opens a second
     menu."""

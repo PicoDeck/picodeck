@@ -408,7 +408,7 @@ test-numfmt-sweep: check-submodules download-lua download-fatfs
 #   make fuzz FUZZ_TARGETS=wav FUZZ_SECONDS=120
 FUZZ_BUILD_DIR := build_fuzz
 FUZZ_SECONDS ?= 60
-FUZZ_TARGETS ?= elf_plan app_manifest wav qoa hid_pad chargrid_text charshader
+FUZZ_TARGETS ?= elf_plan app_manifest fs_grant file_types wav qoa hid_pad chargrid_text charshader
 
 fuzz-build: check-submodules download-lua download-fatfs
 	@cmake -S tests/unit -B $(FUZZ_BUILD_DIR) -DCMAKE_C_COMPILER=clang \

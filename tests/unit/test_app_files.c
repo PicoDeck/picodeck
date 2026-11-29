@@ -148,8 +148,111 @@ static void test_config_own_id(void) {
   CHECK(appconfig_get_app_id() == NULL);
 }
 
+static void test_launch_file(void) {
+  app_entry_t app = make_app("com.test.file");
+  // A non-canonical path installs nothing (and no return flag with it).
+  app_identity_set_next_launch("/a//b", true, true);
+  CHECK(app_identity_begin(&app));
+  CHECK_STR(app_identity_current()->opened_file, "");
+  CHECK_STR(app_identity_current()->grant_dir, "");
+  CHECK(!app_identity_current()->returned);
+  app_identity_end();
+
+  // A path with no '/' at all installs no grant: neither the file nor a
+  // folder (set_next_launch refuses it; begin would install nothing either).
+  app_identity_set_next_launch("x.aa", true, false);
+  CHECK(app_identity_begin(&app));
+  CHECK_STR(app_identity_current()->opened_file, "");
+  CHECK_STR(app_identity_current()->grant_dir, "");
+  CHECK(!app_identity_may_read("/x.aa"));
+  app_identity_end();
+
+  // A root file: its folder is "/".
+  app_identity_set_next_launch("/x.aa", true, true);
+  CHECK(app_identity_begin(&app));
+  CHECK_STR(app_identity_current()->opened_file, "/x.aa");
+  CHECK_STR(app_identity_current()->grant_dir, "/");
+  CHECK(app_identity_current()->returned);
+  fs_access_t a;
+  app_identity_access(&a);
+  CHECK(fs_path_allowed_ex("/x.aa", true, &a));
+  CHECK(app_identity_may_read("/y.aa"));
+  CHECK(!app_identity_may_read("/d/y.aa"));
+  app_identity_end();
+
+  // The launch consumed it: the next gets nothing.
+  CHECK(app_identity_begin(&app));
+  CHECK_STR(app_identity_current()->opened_file, "");
+  CHECK(!app_identity_current()->returned);
+  CHECK(!app_identity_may_read("/x.aa"));
+  app_identity_end();
+
+  // A nested file: its parent folder.
+  app_identity_set_next_launch("/music/a/x.aa", true, false);
+  CHECK(app_identity_begin(&app));
+  CHECK_STR(app_identity_current()->grant_dir, "/music/a");
+  app_identity_end();
+}
+
+// The opened file's write grant follows the asking app's own write rights
+// (file_rw): without it the file is readable (a direct child of its folder)
+// and not writable; APP_FILE is the same either way.
+static void test_launch_file_write_follows_the_caller(void) {
+  app_entry_t app = make_app("com.test.rw");
+  fs_access_t a;
+
+  app_identity_set_next_launch("/music/a/x.aa", false, false);
+  CHECK(app_identity_begin(&app));
+  CHECK_STR(app_identity_current()->opened_file, "/music/a/x.aa");
+  CHECK_STR(app_identity_current()->grant_dir, "/music/a");
+  CHECK(!app_identity_current()->file_rw);
+  app_identity_access(&a);
+  CHECK(a.grant_file == NULL);
+  CHECK(app_identity_may_read("/music/a/x.aa"));
+  CHECK(app_identity_may_read("/music/a/y.aa"));
+  CHECK(!fs_path_allowed_ex("/music/a/x.aa", true, &a));
+  CHECK(!fs_path_allowed_ex("/music/a/y.aa", true, &a));
+  app_identity_end();
+
+  app_identity_set_next_launch("/music/a/x.aa", true, false);
+  CHECK(app_identity_begin(&app));
+  CHECK_STR(app_identity_current()->opened_file, "/music/a/x.aa");
+  CHECK(app_identity_current()->file_rw);
+  app_identity_access(&a);
+  CHECK(app_identity_may_read("/music/a/x.aa"));
+  CHECK(fs_path_allowed_ex("/music/a/x.aa", true, &a));
+  CHECK(!fs_path_allowed_ex("/music/a/y.aa", true, &a));  // the file only
+  app_identity_end();
+
+  // Taken by that launch: the next gets neither the file nor the flag.
+  CHECK(app_identity_begin(&app));
+  CHECK(!app_identity_current()->file_rw);
+  app_identity_access(&a);
+  CHECK(!fs_path_allowed_ex("/music/a/x.aa", true, &a));
+  app_identity_end();
+
+  // A return keeps the flag it is given (the session passes the hop's own).
+  app_identity_set_next_launch("/music/a/x.aa", false, true);
+  CHECK(app_identity_begin(&app));
+  CHECK(app_identity_current()->returned);
+  CHECK(!app_identity_current()->file_rw);
+  app_identity_access(&a);
+  CHECK(app_identity_may_read("/music/a/x.aa"));
+  CHECK(!fs_path_allowed_ex("/music/a/x.aa", true, &a));
+  app_identity_end();
+
+  // A refused (non-canonical) path keeps no flag either.
+  app_identity_set_next_launch("/music//a/x.aa", true, false);
+  CHECK(app_identity_begin(&app));
+  CHECK_STR(app_identity_current()->opened_file, "");
+  CHECK(!app_identity_current()->file_rw);
+  app_identity_end();
+}
+
 int main(void) {
   sdfake_reset();
+  test_launch_file();
+  test_launch_file_write_follows_the_caller();
   test_no_app();
   test_track_untrack();
   test_capacity();

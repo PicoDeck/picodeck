@@ -292,8 +292,12 @@ add_executable(picodeck
     src/os/native_loader.c
     src/os/elf_plan.c
     src/os/fs_path.c
+    src/os/open_session.c
     src/os/app_identity.c
     src/os/app_manifest.c
+    src/os/file_types.c
+    src/os/file_open.c
+    src/os/open_with.c
     src/os/lua_bridge.c
     src/os/lua_bridge_display.c
     src/os/lua_bridge_input.c
@@ -350,6 +354,7 @@ add_executable(picodeck
     src/os/small_alloc.c
     src/os/core1_alloc.c
     src/os/system_menu.c
+    src/os/default_apps_page.c
     src/os/idle_dim.c
     src/os/screenshot.c
     src/os/terminal.c

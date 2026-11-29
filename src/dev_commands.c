@@ -1,5 +1,6 @@
 #include "console_gate.h"
 #include "core1_stats.h"
+#include "os/open_session.h"
 #include "dev_commands.h"
 #include "dev_ops.h"
 #include "drivers/audio.h"
@@ -45,6 +46,7 @@ static bool s_cmd_reboot_ota = false;
 static bool s_cmd_list = false;
 static bool s_cmd_list_all = false;
 static const char* s_pending_launch = NULL;
+static const char* s_pending_launch_file = NULL;  // `launch-file`: into s_cmd_buf too
 
 #define FILE_RECEIVE_CHUNK_SIZE 256
 static char s_file_recv_path[128];
@@ -160,6 +162,7 @@ void dev_commands_init(void) {
     s_cmd_list = false;
     s_cmd_list_all = false;
     s_pending_launch = NULL;
+    s_pending_launch_file = NULL;
     s_file_recv_handle = NULL;
     s_file_recv_expected = 0;
     s_file_recv_received = 0;
@@ -644,7 +647,29 @@ static void dev_command_run(void *arg) {
         printf("[DEV] reboot-ota requested\n");
     } else if (strncmp(s_cmd_buf, "launch ", 7) == 0) {
         s_pending_launch = s_cmd_buf + 7;
+        s_pending_launch_file = NULL;
         s_cmd_exit = true;  // Exit current app first
+    } else if (strncmp(s_cmd_buf, "launch-file ", 12) == 0) {
+        // launch-file <app> <path>: the app token ends at the first space
+        // (terminated in place), the rest is the path; both point into the
+        // command buffer like `launch`'s name.  The path is canonicalised
+        // here (this runs on the PSRAM OS stack, not the 4 KB main stack) and
+        // the canonical form (never longer) replaces the raw one in place; a
+        // bad path is refused now, without exiting the running app.
+        char *app = s_cmd_buf + 12;
+        char *sp = strchr(app, ' ');
+        char canon[OPEN_PATH_MAX];
+        if (!sp || sp == app || !sp[1]) {
+            printf("[DEV] Error: usage: launch-file <app> <path>\n");
+        } else if (!open_canon(sp + 1, canon)) {
+            printf("[DEV] Error: launch-file: bad path\n");
+        } else {
+            *sp = '\0';
+            memcpy(sp + 1, canon, strlen(canon) + 1);
+            s_pending_launch = app;
+            s_pending_launch_file = sp + 1;
+            s_cmd_exit = true;  // Exit current app first
+        }
     } else if (strcmp(s_cmd_buf, "list") == 0 ||
                strcmp(s_cmd_buf, "list all") == 0) {
         s_cmd_list_all = s_cmd_buf[4] != '\0';
@@ -1011,6 +1036,7 @@ static void dev_command_run(void *arg) {
         printf("[DEV]   reboot-flash   - Reboot to BOOTSEL for flashing\n");
         printf("[DEV]   reboot-ota     - Apply staged /system/update.bin (needs .sha256 + .sig)\n");
         printf("[DEV]   launch <arg>   - Launch app by ID or name (also hidden apps under /apps/.test, /apps/.dev)\n");
+        printf("[DEV]   launch-file <app> <path> - Launch an app opened with a file\n");
         printf("[DEV]   list [all]     - List installed apps ('all' adds the hidden ones)\n");
         printf("[DEV]   screenshot     - Capture screen (binary, ends with its FNV-1a)\n");
         printf("[DEV]   keypress <key> - Inject keypress\n");
@@ -1106,6 +1132,11 @@ const char* dev_commands_get_pending_launch(void) {
     return s_pending_launch;
 }
 
+const char* dev_commands_get_pending_launch_file(void) {
+    return s_pending_launch_file;
+}
+
 void dev_commands_clear_pending_launch(void) {
     s_pending_launch = NULL;
+    s_pending_launch_file = NULL;
 }

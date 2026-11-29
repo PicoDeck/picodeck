@@ -145,6 +145,42 @@ picocalc.config.save()
 
 ---
 
+#### `picocalc.sys.open(path [, opts])`
+Opens a file in the app that opens its type, perhaps asking with the "Open with…" list, and comes back to your app when that app ends. How the app is chosen, and what the opened app may touch: [Opening Files](Opening-Files.md).
+
+- **Parameters:**
+  - `path` (string): the file's absolute path
+  - `opts` (table, optional): `ask = true` always shows "Open with…", with "Always use" unticked. Any other non-nil value is an argument error.
+- **Returns:** `false, reason` when nothing was opened. When an app is chosen it does not return: your app ends as at `sys.exit()` (a `pcall` cannot keep it alive), the chosen app runs with the file in `APP_FILE`, and then your app is started again with `APP_RETURNED = true`.
+- **Needs:** no requirement. The file must be one your app could read itself. The app it opens in may always read it, and write it only if your app could write it ([What the opened app may touch](Opening-Files.md#what-the-opened-app-may-touch)).
+
+| `reason` | When |
+|----------|------|
+| `"bad path"` | Not an absolute path, `/` itself, longer than 191 bytes, or with a `.` or `..` component, a name ending in `.` or a space, a control character (an embedded NUL too) or one of `"*:<>?\|`. The path is canonicalised first, so `\` and repeated or trailing `/` are fine. A `.lua` file that would run with Run script is also refused when its file name is over 63 characters or its folder over 127 (an editor still opens it); so is an [app folder](Opening-Files.md#app-folders) whose path is over 127 characters |
+| `"permission denied"` | Your app could not read the path itself (checked before anything else, so it says nothing about the file) |
+| `"not found"` | No such file |
+| `"not a file"` | The path is a folder that is not an [app folder](Opening-Files.md#app-folders) |
+| `"no app opens .<ext> files"` | No installed app opens the type; a toast also says so and points to the App Store |
+| `"no app opens files without an extension"` | The file name has no extension, or one that is not 1-8 characters of letters, digits, `_` and `-` (upper case is folded and accepted: `.MP3` is `mp3`) |
+| `"cancelled"` | The player pressed Esc (or the system menu key) at "Open with…" |
+| `"opening an app folder needs root-filesystem"` | The path is an [app folder](Opening-Files.md#app-folders) and your app has no `root-filesystem` |
+| `"an installed app already has the id <id>"` | The app folder's id is a listed app's at another path (a toast also says so); the next row is the `script.<name>` case of the same rule |
+| `"invalid app id in app.json"` | The app folder's `id` is not 1-79 of A-Z a-z 0-9 . _ - (a toast also says so) |
+| `"the id prefix script. is reserved for Run script"` | The app folder's `id` starts with `script.` (a toast also says so) |
+| `"an installed app already has the id script.<name>"` | A `.lua` file would run as [Run script](Opening-Files.md#lua-files-run-script), but a listed app has that id (it would share its data folder); a toast also says so |
+| `"running a script needs root-filesystem"` | A `.lua` file, a caller without `root-filesystem`, and no other app opens `lua` files (Run script is only for callers with `root-filesystem`) |
+| `"out of memory"` | The firmware had no memory for the choice or the open |
+
+```lua
+-- Save your place first: nothing of your app survives a successful open.
+picocalc.config.set("selected", selected)
+picocalc.config.save()
+local ok, why = picocalc.sys.open("/music/" .. name)
+if not ok then picocalc.ui.toast(why) end
+```
+
+---
+
 #### `picocalc.sys.reboot()`
 Triggers a system reboot via the watchdog timer. The simulator has no reset to model: there the app ends and the launcher takes over.
 

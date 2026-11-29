@@ -3,6 +3,7 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
+#include <strings.h>
 
 // All scanning is bounded by [p, end); end is json + len or the first NUL.
 
@@ -176,6 +177,60 @@ static void json_get_requirements(const char *json, const char *end,
     }
 }
 
+static bool opens_char_ok(char c) {
+    return (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' ||
+           c == '-';
+}
+
+// The "opens" array as a space-separated list of folded extensions.  One
+// leading '.' is dropped; entries that are not strings, are empty, longer
+// than APP_OPENS_EXT_MAX or hold anything outside [a-z0-9_-] are skipped, as
+// are duplicates.  Stops after APP_OPENS_MAX kept.  An unterminated or
+// non-array value gives an empty list.
+static void json_get_opens(const char *json, const char *end, char *out,
+                           size_t out_len) {
+    out[0] = '\0';
+    const char *p = find_key(json, end, "opens");
+    if (!p)
+        return;
+    p = skip_sep(p, end);
+    if (p >= end || *p != '[')
+        return;
+    const char *close = p;
+    while (close < end && *close != ']')
+        close++;
+    if (close >= end)
+        return;  // unterminated array
+
+    size_t used = 0;
+    int kept = 0;
+    for (p++; p < close && kept < APP_OPENS_MAX; p++) {
+        if (*p != '"')
+            continue;
+        const char *q = p + 1;  // find the closing quote, skipping escapes
+        while (q < close && *q != '"')
+            q += (*q == '\\' && q + 1 < close) ? 2 : 1;
+        char name[APP_OPENS_EXT_MAX + 4];
+        read_string(p + 1, q, name, sizeof(name));
+        bool truncated = (size_t)(q - (p + 1)) >= sizeof(name);
+        p = q;  // loop increment steps past the closing quote
+        fold_lower(name);
+        const char *ext = name[0] == '.' ? name + 1 : name;
+        size_t n = strlen(ext);
+        bool ok = n > 0 && n <= APP_OPENS_EXT_MAX && !truncated;
+        for (size_t i = 0; ok && i < n; i++)
+            ok = opens_char_ok(ext[i]);
+        if (!ok || app_requirements_has(out, ext) ||
+            used + (used ? 1 : 0) + n + 1 > out_len)
+            continue;
+        if (used)
+            out[used++] = ' ';
+        memcpy(out + used, ext, n + 1);
+        used += n;
+        kept++;
+    }
+}
+
 bool app_requirements_has(const char *list, const char *name) {
     if (!list || !name || !name[0])
         return false;
@@ -259,6 +314,10 @@ void app_manifest_parse(const char *json, size_t len, const char *dir_name,
                               sizeof(app->requirements));
     else
         app->requirements[0] = '\0';
+    if (json)
+        json_get_opens(json, end, app->opens, sizeof(app->opens));
+    else
+        app->opens[0] = '\0';
     app->has_root_filesystem =
         app_requirements_has(app->requirements, "root-filesystem");
     app->has_http = app_requirements_has(app->requirements, "http");
@@ -283,6 +342,7 @@ void app_manifest_parse(const char *json, size_t len, const char *dir_name,
 void app_manifest_defaults(const char *dir_name, app_entry_t *app) {
     default_id(dir_name, app->id, sizeof(app->id));
     app->requirements[0] = '\0';
+    app->opens[0] = '\0';
     copy_str(app->name, sizeof(app->name), dir_name);
     app->description[0] = '\0';
     copy_str(app->version, sizeof(app->version), "?");
@@ -292,6 +352,74 @@ void app_manifest_defaults(const char *dir_name, app_entry_t *app) {
     app->has_audio = false;
     app->system_clock_khz = 0;
     app->min_psram_kb = 0;
+}
+
+// The checks and the id of app_manifest_script_entry, with no entry: the
+// name's length in *name_len and the file name's start in *file.
+static bool script_parse(const char *script_path, char id[80], const char **file,
+                         size_t *name_len, size_t *dir_len) {
+    if (!script_path || script_path[0] != '/')
+        return false;
+    const char *slash = strrchr(script_path, '/');
+    const char *f = slash + 1;
+    size_t flen = strlen(f);
+    if (flen <= 4 || strcasecmp(f + flen - 4, ".lua") != 0)
+        return false;
+    size_t nlen = flen - 4;
+    size_t dlen = (size_t)(slash - script_path);  // 0 for the root
+    if (flen >= sizeof(((app_entry_t *)0)->main_file) ||
+        (dlen ? dlen : 1) >= sizeof(((app_entry_t *)0)->path) ||
+        nlen >= sizeof(((app_entry_t *)0)->name))
+        return false;
+    // "script." then the name, each byte outside [A-Za-z0-9._-] (and a dot
+    // after a dot, or the first character's) replaced by '_', at most 72
+    // characters of it.
+    memcpy(id, "script.", 7);
+    size_t n = nlen < 72 ? nlen : 72;
+    for (size_t i = 0; i < n; i++) {
+        char c = f[i];
+        if (!id_char_ok(c) || (c == '.' && id[7 + i - 1] == '.'))
+            c = '_';
+        id[7 + i] = c;
+    }
+    if (n && id[7 + n - 1] == '.')
+        id[7 + n - 1] = '_';
+    id[7 + n] = '\0';
+    fold_lower(id);
+    *file = f;
+    *name_len = nlen;
+    *dir_len = dlen;
+    return true;
+}
+
+bool app_manifest_script_id(const char *script_path, char id[80]) {
+    const char *f;
+    size_t nlen, dlen;
+    return script_parse(script_path, id, &f, &nlen, &dlen);
+}
+
+bool app_manifest_script_entry(const char *script_path, app_entry_t *app) {
+    char id[80];
+    const char *file;
+    size_t nlen, dlen;
+    if (!app || !script_parse(script_path, id, &file, &nlen, &dlen))
+        return false;
+    memset(app, 0, sizeof(*app));
+    memcpy(app->id, id, sizeof(id));
+    if (dlen)
+        memcpy(app->path, script_path, dlen);
+    else
+        app->path[0] = '/';
+    memcpy(app->main_file, file, strlen(file) + 1);
+    memcpy(app->name, file, nlen);
+    app->is_script = true;
+    app->type = APP_TYPE_LUA;
+    copy_str(app->version, sizeof(app->version), "1.0");
+    return true;
+}
+
+bool app_manifest_id_reserved(const char *id) {
+    return id && strncasecmp(id, "script.", 7) == 0;
 }
 
 bool app_manifest_id_valid(const char *id) {

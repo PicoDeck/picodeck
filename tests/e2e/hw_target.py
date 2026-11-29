@@ -34,7 +34,7 @@ device's known traps (see the task-27 report and CLAUDE.md "Debug"):
   - A *listed* app (push_app(hidden=False), for a test that needs the
     launcher to show it) is cached by the launcher at boot: push_app reboots
     when the pushed manifest (id, name, requirements, min_psram_kb,
-    system_clock_khz) differs from the one on the card, or when `list` does
+    system_clock_khz, opens) differs from the one on the card, or when `list` does
     not show the app, then polls `list` for up to rescan_timeout (20 s): a
     `list` straight after the reboot can miss an app the launcher shows a
     few seconds later.
@@ -180,6 +180,9 @@ def parse_launch_reply(lines) -> tuple:
     for line in lines:
         if "[DEV] Launching app" in line:
             return "launched", line.strip()
+        if ("[DEV] Error: launch-file: bad path" in line
+                or "[DEV] Error: usage: launch-file" in line):
+            return "bad_file", line.strip()
         if ("[DEV] Error: app '" in line or "[DEV] Error: no app name" in line
                 or "[DEV] Error: app name too long" in line):
             return "not_found", line.strip()
@@ -313,14 +316,15 @@ class Target:
 
     def stage_lua_app(self, name: str, code: str, requirements=(),
                       id: Optional[str] = None, files: Optional[dict] = None,
-                      hidden: bool = True):
+                      hidden: bool = True, opens=None):
         """Write app.json + main.lua (+ files) and push them as
         /apps/.test/<name> (hidden=False: /apps/<name>, listed by the
-        launcher, for a test that needs it on screen)."""
+        launcher, for a test that needs it on screen or a handler: `opens`,
+        a list of extensions, is written as app.json's "opens")."""
         from helpers import stage_lua_app
         with tempfile.TemporaryDirectory() as tmp:
             app_dir = stage_lua_app(Path(tmp), name, code, requirements, id,
-                                    files, hidden=False)
+                                    files, hidden=False, opens=opens)
             return self.push_app(app_dir, name, hidden=hidden)
 
     def read_json(self, path: str) -> dict:
@@ -373,7 +377,8 @@ class SimTarget(Target):
                 raise HwTargetError(f"app did not exit within {timeout}s")
             time.sleep(self.poll_interval)
 
-    def launch_app(self, name: str, timeout: float = 10.0) -> dict:
+    def launch_app(self, name: str, timeout: float = 10.0,
+                   file: Optional[str] = None) -> dict:
         """Launch from the launcher (a running app is exited first, as on
         the device). {"launched": False} when the simulator cannot find the
         app: its outcome for this launch says found=false. {"launched":
@@ -382,7 +387,8 @@ class SimTarget(Target):
         # An app this target staged hidden launches through ".test/<name>",
         # which only looks in /apps/.test: a listed app of the same name (a
         # fixture on the card) cannot shadow it.
-        r = self.sim.launch_app(f".test/{name}" if name in self._hidden else name)
+        r = self.sim.launch_app(f".test/{name}" if name in self._hidden else name,
+                                file=file)
         want = r.get("launch_id", 0)
         deadline = time.monotonic() + timeout
         while True:
@@ -494,12 +500,14 @@ def _manifest_key(m: Optional[dict]):
     """Fields the launcher caches at boot and uses to launch the app (so a
     change in any of them means the on-device cache is stale and the device
     must reboot before the new app.json takes effect): id, name,
-    requirements, min_psram_kb, system_clock_khz. Cosmetic-only fields
-    (description, author, version, category) are deliberately excluded."""
+    requirements, min_psram_kb, system_clock_khz, opens (the file types a
+    listed app opens). Cosmetic-only fields (description, author, version,
+    category) are deliberately excluded."""
     if m is None:
         return None
     return (m.get("id"), m.get("name"), sorted(m.get("requirements") or []),
-            m.get("min_psram_kb"), m.get("system_clock_khz"))
+            m.get("min_psram_kb"), m.get("system_clock_khz"),
+            sorted(m.get("opens") or []))
 
 
 class HwTarget(Target):
@@ -614,9 +622,11 @@ class HwTarget(Target):
 
     # -- apps --
 
-    def launch_app(self, name: str) -> dict:
+    def launch_app(self, name: str, file: Optional[str] = None) -> dict:
         """Launch /apps/<name> (dir, id or display name) from the launcher.
-        Any running app is exited first so the outcome is this launch's."""
+        Any running app is exited first so the outcome is this launch's.
+        file: open the app with that file (`launch-file <app> <path>`); "" or
+        None means no file."""
         self.ensure_launcher()
         errlog0 = self._read_optional("/system/error.log")
         st0 = self.status()
@@ -624,9 +634,12 @@ class HwTarget(Target):
         # only in /apps/.test: a listed app of the same name or id (the
         # launcher lists those first) must not run in its place.
         hidden = name in self._hidden
-        lines = self.command(f"launch {'.test/' if hidden else ''}{name}",
-                             timeout=10.0)
+        target = f"{'.test/' if hidden else ''}{name}"
+        lines = self.command(f"launch-file {target} {file}" if file
+                             else f"launch {target}", timeout=10.0)
         kind, line = parse_launch_reply(lines)
+        if kind == "bad_file":
+            raise HwTargetError(f"launch {name} with file {file!r}: {line}")
         if hidden and kind == "launched" and "from /apps/.test:" not in line:
             raise HwTargetError(
                 f"launch {name}: staged in /apps/.test, but the device "

@@ -38,7 +38,7 @@ both = pytest.mark.both
 SEEN_FILE = f"/data/{APP_ID}/seen.json"
 NATIVE_LEVEL = Path(__file__).parent / "fixtures" / "native_level_probe"
 GRACE = 0.6  # past ui.confirm's 400 ms
-WIFI_SETTINGS_ROW = 7  # on the Settings page, with Bluetooth's row
+WIFI_SETTINGS_ROW = 8  # on the Settings page, with the Bluetooth and Default apps rows
 
 # test_menu_key_leak's counting fixture, plus: F1 opens the modal named by MODE,
 # then the counting goes on in the same frame, as the rest of a game's frame

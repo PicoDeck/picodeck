@@ -15,6 +15,8 @@
 #include "../../src/os/app_stack.h"
 #include "../../src/dev_ops.h"
 #include "../../src/os/launcher.h"
+#include "../../src/os/open_session.h"
+#include "../sim_test_control.h"
 
 // Command state
 static bool s_cmd_exit = false;
@@ -132,6 +134,25 @@ static void dc_run(void *arg) {
         job->ok = dev_op_pad(job->cmd + 3, job->reply, sizeof(job->reply));
     } else if (strncmp(job->cmd, "bt ", 3) == 0 || strcmp(job->cmd, "bt") == 0) {
         job->ok = dev_op_bt(job->cmd + 2, job->reply, sizeof(job->reply));
+    } else if (strncmp(job->cmd, "launch-file ", 12) == 0) {
+        // launch-file <app> <path>: queued like the launch_app RPC (the
+        // launcher loop starts it).  The path must canonicalise first.
+        char *app = job->cmd + 12;
+        char *sp = strchr(app, ' ');
+        char canon[OPEN_PATH_MAX];
+        if (!sp || sp == app || !sp[1]) {
+            snprintf(job->reply, sizeof(job->reply),
+                     "Error: usage: launch-file <app> <path>");
+        } else if (!open_canon(sp + 1, canon)) {
+            snprintf(job->reply, sizeof(job->reply),
+                     "Error: launch-file: bad path");
+        } else {
+            *sp = '\0';
+            uint32_t id = sim_launch_request_file(app, canon, NULL);
+            snprintf(job->reply, sizeof(job->reply),
+                     "Launch queued: %s (launch %u)", app, id);
+            job->ok = true;
+        }
     } else if (strcmp(job->cmd, "audiostat") == 0 ||
                strcmp(job->cmd, "audiostat reset") == 0) {
         job->ok = dev_op_audiostat(strcmp(job->cmd, "audiostat reset") == 0,
@@ -139,7 +160,7 @@ static void dc_run(void *arg) {
     } else {
         snprintf(job->reply, sizeof(job->reply),
                  "Unknown command: %s (simulator supports ping, exit, unzip, "
-                 "rm, mv, list, pad, bt, audiostat)", job->cmd);
+                 "rm, mv, list, launch-file, pad, bt, audiostat)", job->cmd);
         job->ok = false;
     }
     printf("[DEV] %s\n", job->reply);
@@ -282,6 +303,12 @@ void dev_commands_clear_reboot_ota(void) {}
 // Launch command
 const char* dev_commands_get_pending_launch(void) {
     return s_pending_launch;
+}
+
+// `launch-file` reaches the simulator through dc_run (queued like the
+// launch_app RPC), never through the stdin launch: no pending file here.
+const char* dev_commands_get_pending_launch_file(void) {
+    return NULL;
 }
 
 void dev_commands_clear_pending_launch(void) {

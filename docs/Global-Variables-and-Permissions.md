@@ -12,6 +12,12 @@ These variables are automatically set when your app is launched:
 | `APP_NAME` | string | Name of your app as defined in `app.json` |
 | `APP_ID` | string | Reverse-DNS app identifier from `app.json`, folded to lower case (e.g., `"net.picodeck.hello"`) |
 | `APP_REQUIREMENTS` | table | Declared requirements as boolean fields (see [App Requirements](#app-requirements)) |
+| `APP_FILE` | string or nil | The absolute path of the file the app was opened with, or `nil` when it was launched plainly (see [Opened files](#opened-files)) |
+| `APP_RETURNED` | boolean | `true` when the app was started again after an app it opened a file in ended (see [Opening Files](Opening-Files.md#returning)), else `false` |
+
+A loose `.lua` file run by [Run script](Opening-Files.md#lua-files-run-script) has `APP_ID` `script.<name>` (the file name without `.lua`, sanitised to the id rules and folded), `APP_DIR` its folder and `APP_FILE` `nil`. It may read only the files directly in that folder (not subfolders), read and write `/data/script.<name>`, and read `/system/lib`; it declares no requirements. The prefix `script.` is reserved: the launcher refuses an app whose `id` starts with it (any case), and only an app with `root-filesystem` can run a script, so a sandboxed app cannot plant one to reach a script's data folder.
+
+Opening an [app folder](Opening-Files.md#app-folders) with `picocalc.sys.open` needs `root-filesystem` too: the folder runs with whatever its own `app.json` asks for, so a sandboxed app could otherwise write one into its own `/data/<id>/` asking for `root-filesystem` and open it. Native apps are not sandboxed today, so this check matters for Lua callers.
 
 These globals are **copies for your convenience**. The OS enforces the sandbox
 and the per-app stores from its own record of the running app, so changing
@@ -84,6 +90,16 @@ Without `root-filesystem`, a Lua app can reach only:
 - **Read and write**: `/data/<APP_ID>/` (your app's data folder)
 
 Relative paths and any `..` are refused. Your data folder exists when your app starts. Use `picocalc.fs.appPath("filename")` to get a path there.
+
+#### Opened files
+
+An app launched with a file (`APP_FILE` is set) gets, on top of the above:
+- **Read**: the file's folder and its direct children, the file among them. Files inside a subfolder are refused.
+- **Write**: the file itself, and nothing else in its folder, only when the app that asked could write that file itself. The File Manager, with `root-filesystem`, can write anything, so the apps it opens files in can save them. Otherwise (a file the asking app could only read, such as one in its own app folder or a file next to the one it was itself opened with) the file is read-only to the opened app, so no app hands on more than it has. A native app counts as having `root-filesystem` when it asks. The dev console's `launch-file` and the simulator's `launch_app(file=)` are the owner's tools: they always give write.
+
+`fs.listDir` of a subfolder of the opened file's folder returns the names in it, but its files cannot be read, because the check cannot tell a folder from a file. For a file at the card's root the folder is `/`.
+
+The grant is for that launch only; an app returned to gets back exactly the grant it had, and an app launched without a file gets exactly the default sandbox. The path is canonical (absolute, single `/`, no trailing `/`).
 
 #### What a refused call does
 

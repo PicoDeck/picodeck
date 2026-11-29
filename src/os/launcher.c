@@ -2,6 +2,9 @@
 #include "launcher_types.h"
 #include "crashlog.h"
 #include "app_manifest.h"
+#include "app_identity.h"
+#include "file_open.h"
+#include "open_session.h"
 #include "app_runner.h"
 #include "sim_hooks.h"
 #include "lua_runner.h"
@@ -61,13 +64,16 @@
 #define LIST_SLOT (MAX_APPS + 1)    // `list all`'s scratch (the simulator's RPC
                                     // serves it mid-app: it must not touch the
                                     // running hidden app's entry)
-#define EXTRA_SLOTS 2
+#define SESSION_SLOT (MAX_APPS + 2) // an app the open session runs (opened or
+                                    // returned to), read fresh from its folder
+#define EXTRA_SLOTS 3
 // The longest `launch` argument ".test/" + a 63-character name fits.
 #define LAUNCH_ARG_MAX 69
 
-// MAX_APPS listed entries, then the extra slots below (a hidden app being
-// launched, `list all`'s scratch), never freed so that the simulator's RPC
-// thread, which reads the running app's name, never sees it go.
+// MAX_APPS listed entries, then the extra slots above (a hidden app being
+// launched, `list all`'s scratch, the open session's app), never freed so
+// that the simulator's RPC thread, which reads the running app's name, never
+// sees it go.
 static app_entry_t *s_apps = NULL;
 static int s_app_count = 0;
 
@@ -227,6 +233,9 @@ static void scan_apps(void) {
   warn_shared_ids();
   printf("[LAUNCHER] Found %d apps\n", s_app_count);
   fflush(stdout);
+  // First sight of new file types, and seen lists trimmed to the handlers
+  // there are now (/system/file-types.json; on the OS stack).
+  file_open_note_scan();
 }
 
 // ── Category system ──────────────────────────────────────────────────────────
@@ -824,8 +833,6 @@ static void launcher_refuse(const app_entry_t *app, const char *title,
 // idx is the s_apps index, -1 for a hidden one, for the log only).
 static bool run_app_entry(app_entry_t *app, int idx) {
   s_running_app_name = app->name;
-  s_app_launch_time_ms = to_ms_since_boot(get_absolute_time());
-  sim_app_outcome_begin(app->name, app->id);
 
   // A launch is activity: lights a dimmed panel and restarts the idle timer.
   // A key or pad launch finds the screen awake already (what woke it was
@@ -834,6 +841,10 @@ static bool run_app_entry(app_entry_t *app, int idx) {
   // than in the dev command, so that no way in can miss it and a refusal
   // below shows its reason on a lit panel.
   idle_dim_note_activity();
+  // The start is read after that note, so that only activity after the start
+  // is newer than it (launcher_app_input_since_start).
+  s_app_launch_time_ms = to_ms_since_boot(get_absolute_time());
+  sim_app_outcome_begin(app->name, app->id);
 
   // Free any PSRAM used by the MP3 player (from a previous Lua app)
   // so we have maximum memory for the next app.
@@ -853,8 +864,16 @@ static bool run_app_entry(app_entry_t *app, int idx) {
   // escape it ("../evil", "a/b") instead of sandboxing the app into someone
   // else's directory.
   if (!app_manifest_id_valid(app->id)) {
-    launcher_refuse(app, "Cannot launch app:", "invalid app id in app.json",
+    launcher_refuse(app, "Cannot launch app:", APP_ID_INVALID_REASON,
                     app->id, heap, "Use 1-79 of A-Z a-z 0-9 . _ - in \"id\".");
+    return false;
+  }
+
+  // "script." ids are Run script's: an app with one would own a script's
+  // data folder (and a sandboxed app could plant a script to reach it).
+  if (!app->is_script && app_manifest_id_reserved(app->id)) {
+    launcher_refuse(app, "Cannot launch app:", APP_ID_RESERVED_REASON,
+                    app->id, heap, "Use another \"id\" in app.json.");
     return false;
   }
 
@@ -987,10 +1006,195 @@ static bool run_app_entry(app_entry_t *app, int idx) {
   return ok;
 }
 
-static bool run_app(int idx) {
+// ── The open session ─────────────────────────────────────────────────────────
+// Every launch is a session. An app's sys.open (file_open.c) records the next
+// hop and ends the app; the loop here then runs that app with the file,
+// pushing the one that asked on the return list (4 deep, the oldest dropped).
+// An app that ends without asking (returned, crashed, Exit App) hands over to
+// the newest entry, started again with APP_RETURNED, and so on down to the
+// launcher. Before each next app the loop rescans /apps if the last one may
+// have changed it (so that app's sys.open sees the handlers there are now);
+// after the last one, the caller rescans as it always did, so a launch with
+// no sys.open is exactly what it was. It runs on the 4 KB main stack: its
+// hops live in the session's umm block (open_session_cur/next), never here,
+// and the app is SESSION_SLOT.
+//
+// Two things end a session early, back to the launcher. The menu key pressed
+// between two apps (the player's way out of a chain). And apps that keep
+// opening each other at once: an app that calls sys.open at every start asks
+// before its first service pass, so not even the system menu can open, and
+// the chain would never end. A request is fast when it is made within
+// SESSION_FAST_MS of its app's start and no input reached that app since it
+// started (launcher_app_input_since_start); SESSION_FAST_MAX fast requests in
+// a row stop the session, with the launcher's refusal screen and an error.log
+// entry. Any other request resets the count. A return makes none, so
+// caller -> handler -> caller ... counts too. A stuck loop has no input; a
+// person driving the trip, however quick, presses a key in the app that asks
+// (Enter on a file), so a File Manager session stays unbounded.
+#define SESSION_FAST_MS 2000u
+#define SESSION_FAST_MAX 8
+_Static_assert(SESSION_FAST_MAX == 8 && SESSION_FAST_MS == 2000u,
+               "session_stop_looping's notice names these numbers");
+
+// A session line, to the serial console and the simulator's test log.
+#define SESSION_LOG(fmt, ...)                                                  \
+  do {                                                                         \
+    printf("[LAUNCHER] " fmt "\n", __VA_ARGS__);                               \
+    sim_log_os("[LAUNCHER] " fmt, __VA_ARGS__);                                \
+  } while (0)
+
+// The listed index of the app in `path`, or -1 (for the start log only).
+static int listed_index(const char *path) {
+  for (int i = 0; i < s_app_count; i++)
+    if (strcmp(s_apps[i].path, path) == 0)
+      return i;
+  return -1;
+}
+
+// Reads the hop's app into SESSION_SLOT from its folder (`path` split at its
+// last '/', in place, so no copy on this stack). NULL when it is no longer an
+// app (removed meanwhile).
+static app_entry_t *session_load(open_hop_t *hop) {
+  if (hop->kind == OPEN_HOP_SCRIPT) {
+    // The file itself: it must still be there (and a file), then its entry.
+    sdcard_stat_t st;
+    if (!s_apps || !sdcard_stat(hop->path, &st) || st.is_dir)
+      return NULL;
+    app_entry_t *app = &s_apps[SESSION_SLOT];
+    return app_manifest_script_entry(hop->path, app) ? app : NULL;
+  }
+  char *slash = strrchr(hop->path, '/');
+  if (!s_apps || !slash || !slash[1])
+    return NULL;
+  app_entry_t *app = &s_apps[SESSION_SLOT];
+  memset(app, 0, sizeof(*app));
+  bool ok;
+  if (slash == hop->path) {
+    ok = app_entry_load("", slash + 1, app, false, true);  // a folder at the card's root
+  } else {
+    *slash = '\0';
+    ok = app_entry_load(hop->path, slash + 1, app, false, true);
+    *slash = '/';
+  }
+  return ok ? app : NULL;
+}
+
+// Ends the session at once: no pending open, no returns, and no file left for
+// a later launch.
+static void session_end(void) {
+  open_session_reset();
+  app_identity_set_next_launch(NULL, false, false);
+}
+
+// The guard's notice (the launcher draws no toasts: one would show only in the
+// next app) and its error.log entry, as for a refused launch. `app` asked last.
+static void __attribute__((noinline)) session_stop_looping(const app_entry_t *app) {
+  char heap[96];
+  crashlog_describe_heap(heap, sizeof(heap));
+  launcher_refuse(app, "Stopped: apps kept opening each other",
+                  "apps kept opening each other",
+                  "8 opens in a row, each in 2 s with no key pressed", heap,
+                  "Back to the launcher.");
+}
+
+// Runs `first` (a listed entry, or HIDDEN_SLOT; idx as for run_app_entry)
+// with `file` (canonical, or NULL), then the session it starts. Returns how
+// `first` ran. `file` comes only from the owner's tools (the dev console's
+// launch-file, the simulator's launch_app(file=)), so `first` may write it;
+// the hops after it carry their own write bit (file_open_request).
+static bool run_session(app_entry_t *first, int idx, const char *file) {
+  open_session_reset();
+  open_hop_t *cur = open_session_cur();
+  open_hop_t *next = open_session_next();
+  if (cur) {
+    cur->kind = OPEN_HOP_APP;
+    snprintf(cur->path, sizeof(cur->path), "%s", first->path);
+    snprintf(cur->file, sizeof(cur->file), "%s", file ? file : "");
+    cur->file_rw = true;  // kept when `first` is returned to
+    file = cur->file;  // the caller's copy can change while the app runs
+  }
+  app_identity_set_next_launch(file, true, false);
+  bool ok = run_app_entry(first, idx);
+
+  // No session block: a plain launch (sys.open says out of memory).
+  int fast = 0;  // requests in a row made within SESSION_FAST_MS of their app's start
+  while (cur && next) {
+    // Nothing to run: the launcher, as for any launch (its loop opens the
+    // system menu for a press made as the app ended, as it always did).
+    if (!open_session_pending() && open_session_depth() == 0)
+      break;
+    // The menu key between two apps ends the session. Nothing polls between
+    // hops, so poll here, before the next runner's kbd_hide_held.
+    kbd_poll();
+    if (kbd_consume_menu_press()) {
+      session_end();
+      SESSION_LOG("Session ended: %s", "menu key");
+      break;
+    }
+    bool returning;
+    if (open_session_take_request(next)) {
+      if (open_session_request_ms() >= SESSION_FAST_MS || open_session_request_input()) {
+        fast = 0;
+      } else if (++fast >= SESSION_FAST_MAX) {
+        session_end();
+        SESSION_LOG("Session ended: %s", "apps kept opening each other");
+        // The app that asked last is SESSION_SLOT's: only the first request
+        // comes from `first`.
+        session_stop_looping(&s_apps[SESSION_SLOT]);
+        break;
+      }
+      open_session_push_return(cur);
+      returning = false;
+    } else if (open_session_pop_return(next)) {
+      returning = true;
+    } else {
+      break;  // to the launcher, whose caller rescans if anything changed
+    }
+    *cur = *next;
+    if (APPS_CHANGED_SINCE_SCAN()) {
+      scan_apps();
+      build_category_indices();
+    }
+    app_entry_t *app = session_load(cur);
+    // An app folder (not a listed app's, nor a hidden one) was checked when it
+    // was opened; its app.json may have changed since (a handler with
+    // root-filesystem, or one that planted it). Check again, on every load.
+    const char *refused = NULL;
+    if (app && !app->is_script && strncmp(app->path, "/apps/.", 7) != 0 &&
+        listed_index(app->path) < 0) {
+      const char *other;
+      if (!app_manifest_id_valid(app->id))
+        refused = APP_ID_INVALID_REASON;
+      else if (app_manifest_id_reserved(app->id))
+        refused = APP_ID_RESERVED_REASON;
+      else if ((other = launcher_app_path(app->id)) != NULL && strcmp(other, app->path) != 0)
+        refused = "an installed app has its id";
+    }
+    if (!app || refused) {
+      // Opened: back to the app that asked. Returned to: the next one down.
+      if (returning)
+        SESSION_LOG("Return to %s skipped: %s", cur->path, refused ? refused : "not found");
+      else
+        SESSION_LOG("Open of %s skipped: %s", cur->path, refused ? refused : "not found");
+      continue;
+    }
+    if (returning)
+      SESSION_LOG("Returning to %s", cur->path);
+    else if (cur->file[0])
+      SESSION_LOG("Opening %s with %s", cur->path, cur->file);
+    else
+      SESSION_LOG("Opening %s", cur->path);
+    // The hop's own write bit: a return gets back exactly what it had.
+    app_identity_set_next_launch(cur->file, cur->file_rw, returning);
+    run_app_entry(app, app->is_script ? -1 : listed_index(app->path));
+  }
+  return ok;
+}
+
+static bool run_listed(int idx, const char *file) {
   if (idx < 0 || idx >= s_app_count)
     return false;
-  return run_app_entry(&s_apps[idx], idx);
+  return run_session(&s_apps[idx], idx, file);
 }
 
 // ── Public interface
@@ -1053,7 +1257,7 @@ static void handle_input(uint32_t pressed, bool *dirty) {
       int app_idx = list_app_idx(s_selected);
       int saved_tab = s_active_tab;
 
-      run_app(app_idx);
+      run_listed(app_idx, NULL);  // and the session it starts
       kbd_clear_state();
       if (APPS_CHANGED_SINCE_SCAN()) {
         scan_apps();
@@ -1109,6 +1313,10 @@ static void update_desc_scroll(bool *dirty) {
 void launcher_prepare(void) {
   if (s_apps)
     return;
+  // The open session's block (the return list, the pending open, the
+  // session loop's hops): without it every launch is a plain one.
+  if (!open_session_init())
+    printf("[LAUNCHER] no memory for the open session: sys.open is off\n");
   s_apps = umm_malloc(sizeof(app_entry_t) * (MAX_APPS + EXTRA_SLOTS));
   if (!s_apps) {
     printf("[LAUNCHER] FATAL: failed to alloc s_apps in PSRAM\n");
@@ -1169,13 +1377,18 @@ void launcher_run(void) {
       const char *arg = dev_commands_get_pending_launch();
       bool too_long = strlen(arg) > LAUNCH_ARG_MAX;
       snprintf(name, sizeof(name), "%s", arg);
+      // `launch-file <app> <path>`: already canonical (dev_command_run); it
+      // points into the command buffer, which nothing rewrites before
+      // run_session copies it (before the app runs: the lookup polls no
+      // dev commands).
+      const char *file = dev_commands_get_pending_launch_file();
       dev_commands_clear_pending_launch();
       dev_commands_clear_exit();
       if (too_long) {
         // Cut short it could name a different app: say so instead.
         printf("[DEV] Error: app name too long (%d characters at most): "
                "'%s...' not launched\n", LAUNCH_ARG_MAX, name);
-      } else if (launcher_launch_by_name(name)) {
+      } else if (launcher_launch_by_name_file(name, file)) {
         kbd_clear_state();
         if (APPS_CHANGED_SINCE_SCAN()) {
           scan_apps();
@@ -1327,7 +1540,7 @@ static bool hidden_find(const char *name, int only, app_entry_t *out) {
 // Runs a hidden app through the normal path. Returns true when the launch
 // was dealt with (the app ran, or the reply says why not); false for "not
 // found" so the caller prints that.
-static bool launch_hidden(const char *name) {
+static bool launch_hidden(const char *name, const char *file) {
   int only = -1;
   for (int i = 0; i < HIDDEN_ROOTS; i++) {
     const char *r = k_hidden_roots[i] + sizeof("/apps/") - 1;  // ".test"
@@ -1348,7 +1561,7 @@ static bool launch_hidden(const char *name) {
          (int)(strrchr(app->path, '/') - app->path), app->path, name,
          app->name);
   stdio_flush();
-  run_app_entry(app, -1);
+  run_session(app, -1, file);
   return true;
 }
 
@@ -1390,7 +1603,7 @@ void launcher_list_apps(bool all) {
   sim_log_os("[DEV] Total: %d apps, %d hidden", s_app_count, hidden);
 }
 
-bool launcher_launch_by_id(const char *id) {
+static bool launch_by_id(const char *id, const char *file) {
   if (!id || !id[0]) {
     return false;
   }
@@ -1400,7 +1613,7 @@ bool launcher_launch_by_id(const char *id) {
     if (strcmp(s_apps[i].id, id) == 0) {
       printf("[DEV] Launching app by ID: %s (%s)\n", id, s_apps[i].name);
       stdio_flush();
-      run_app(i);
+      run_listed(i, file);
       return true;
     }
   }
@@ -1408,7 +1621,11 @@ bool launcher_launch_by_id(const char *id) {
   return false;
 }
 
-bool launcher_launch_by_name(const char *name) {
+bool launcher_launch_by_id(const char *id) {
+  return launch_by_id(id, NULL);
+}
+
+static bool launch_by_name(const char *name, const char *file) {
   if (!name || !name[0]) {
     printf("[DEV] Error: no app name provided\n");
     return false;
@@ -1417,14 +1634,14 @@ bool launcher_launch_by_name(const char *name) {
   // ".test/<name>" and ".dev/<name>": the hidden roots only (no listed app
   // is named with a leading dot).
   if (name[0] == '.') {
-    if (launch_hidden(name))
+    if (launch_hidden(name, file))
       return true;
     printf("[DEV] Error: app '%s' not found\n", name);
     return false;
   }
 
   // First try to match by ID
-  if (launcher_launch_by_id(name)) {
+  if (launch_by_id(name, file)) {
     return true;
   }
 
@@ -1433,7 +1650,7 @@ bool launcher_launch_by_name(const char *name) {
     if (strcasecmp(s_apps[i].name, name) == 0) {
       printf("[DEV] Launching app: %s\n", name);
       stdio_flush();
-      run_app(i);
+      run_listed(i, file);
       return true;
     }
   }
@@ -1445,21 +1662,102 @@ bool launcher_launch_by_name(const char *name) {
     if (strcasecmp(dirname, name) == 0) {
       printf("[DEV] Launching app by dir: %s (%s)\n", name, s_apps[i].name);
       stdio_flush();
-      run_app(i);
+      run_listed(i, file);
       return true;
     }
   }
 
   // Last: the hidden roots (/apps/.test, /apps/.dev), dev console only.
-  if (launch_hidden(name))
+  if (launch_hidden(name, file))
     return true;
 
   printf("[DEV] Error: app '%s' not found\n", name);
   return false;
 }
 
+bool launcher_launch_by_name_file(const char *name, const char *file) {
+  // The file is installed for the first app only (run_session sets it just
+  // before that app starts and begin() consumes it), and cleared again
+  // whatever happened (not found, a refused start), so it can never reach a
+  // later launch.
+  bool ok = launch_by_name(name, file);
+  app_identity_set_next_launch(NULL, false, false);
+  return ok;
+}
+
+bool launcher_launch_by_name(const char *name) {
+  return launcher_launch_by_name_file(name, NULL);
+}
+
+int launcher_handlers(ft_handler_t *out, int max) {
+  int n = 0;
+  if (!out)
+    return 0;
+  for (int i = 0; s_apps && i < s_app_count && n < max; i++) {
+    const app_entry_t *a = &s_apps[i];
+    // An app the launcher would refuse to start opens nothing.
+    if (!a->opens[0] || !app_manifest_id_valid(a->id) || app_manifest_id_reserved(a->id))
+      continue;
+    out[n].id = a->id;
+    out[n].name = a->name;
+    out[n].opens = a->opens;
+    n++;
+  }
+  // Run script, the firmware's own handler for loose .lua files, comes last.
+  if (n < max) {
+    out[n].id = FT_RUN_SCRIPT_ID;
+    out[n].name = FT_RUN_SCRIPT_NAME;
+    out[n].opens = "lua";
+    n++;
+  }
+  return n;
+}
+
+bool launcher_app_folder_id(const char *canon, char *id, size_t n) {
+  const char *slash = canon ? strrchr(canon, '/') : NULL;
+  if (!slash || !slash[1] || !id || n == 0)
+    return false;
+  unsigned files = 0;
+  sdcard_list_dir(canon, on_app_file, &files);
+  if (!(files & AF_JSON) || !(files & (AF_LUA | AF_ELF)))
+    return false;
+  char path[OPEN_PATH_MAX + 16];
+  if (snprintf(path, sizeof(path), "%s/app.json", canon) >= (int)sizeof(path))
+    return false;
+  int json_len = 0;
+  char *json = sdcard_read_file(path, &json_len);
+  if (!json)
+    return false;
+  // A temporary entry, not a slot: the caller may itself be SESSION_SLOT's.
+  app_entry_t *tmp = umm_malloc(sizeof(*tmp));
+  if (!tmp) {
+    umm_free(json);
+    return false;
+  }
+  memset(tmp, 0, sizeof(*tmp));
+  app_manifest_parse(json, json_len > 0 ? (size_t)json_len : 0, slash + 1, tmp);
+  snprintf(id, n, "%s", tmp->id);
+  umm_free(tmp);
+  umm_free(json);
+  return true;
+}
+
+const char *launcher_app_path(const char *id) {
+  if (!s_apps || !id)
+    return NULL;
+  for (int i = 0; i < s_app_count; i++)
+    if (strcmp(s_apps[i].id, id) == 0)
+      return s_apps[i].path;
+  return NULL;
+}
+
 const char* launcher_get_running_app_name(void) {
   return (const char*)s_running_app_name;
+}
+
+bool launcher_app_input_since_start(void) {
+  uint32_t t = s_app_launch_time_ms;
+  return t != 0 && (int32_t)(idle_dim_last_activity_ms() - t) > 0;
 }
 
 uint32_t launcher_get_app_uptime_ms(void) {

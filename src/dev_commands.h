@@ -49,4 +49,9 @@ bool dev_commands_wants_reboot_flash(void);
 
 const char* dev_commands_get_pending_launch(void);
 
+// The path of a pending `launch-file <app> <path>` (NULL for a plain
+// `launch`); not yet canonical.  Points into the command buffer, like the
+// name; read both before clear_pending_launch.
+const char* dev_commands_get_pending_launch_file(void);
+
 void dev_commands_clear_pending_launch(void);

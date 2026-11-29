@@ -450,7 +450,8 @@ def stub_surface(text: str) -> StubSurface:
             fields.setdefault(cls, {})[m.group(1)] = n
         elif m := re.match(r"function\s+([\w.:]+)\s*\(", line):
             names[m.group(1).replace(":", ".")] = n
-        elif m := re.match(r"([A-Za-z_][\w.]*)\s*=\s*([A-Za-z_][\w.]*)\s*$", line):
+        elif ((m := re.match(r"([A-Za-z_][\w.]*)\s*=\s*([A-Za-z_][\w.]*)\s*$", line))
+              and m.group(2) not in ("nil", "true", "false")):  # values, not names
             aliases[m.group(1)] = m.group(2)
         elif m := re.match(r"([A-Za-z_][\w.]*)\s*=", line):
             names[m.group(1)] = n

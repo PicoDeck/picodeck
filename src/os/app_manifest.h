@@ -24,7 +24,13 @@
 // must have one spelling); it is NOT validated here — the launcher refuses
 // an app whose id fails app_manifest_id_valid().  Default ids are sanitised
 // from the directory name and always valid.  requirements holds the folded
-// names from the "requirements" array, space-separated.
+// names from the "requirements" array, space-separated.  opens holds the
+// extensions from the "opens" array the same way: one leading '.' ignored,
+// folded to lower case, 1..APP_OPENS_EXT_MAX characters of [a-z0-9_-],
+// duplicates and invalid entries skipped, at most APP_OPENS_MAX kept
+// ("mp3 wav").  Look one up with app_requirements_has(app->opens, ext).
+#define APP_OPENS_MAX 16
+#define APP_OPENS_EXT_MAX 8
 void app_manifest_parse(const char *json, size_t len, const char *dir_name,
                         app_entry_t *app);
 
@@ -38,10 +44,31 @@ bool app_manifest_clock_valid(uint32_t khz);
 // name <dir>, version "?".
 void app_manifest_defaults(const char *dir_name, app_entry_t *app);
 
+// The reasons the launcher gives for refusing an app by its id (run_app_entry),
+// and file_open_request for an app folder, so that both say the same.
+#define APP_ID_INVALID_REASON "invalid app id in app.json"
+#define APP_ID_RESERVED_REASON "the id prefix script. is reserved for Run script"
+
+// The entry Run script runs for the loose file `script_path` (canonical,
+// absolute): id "script.<name>" (<name> is the file name without ".lua",
+// sanitised as a default id is, folded, cut to 72 characters, a trailing '.'
+// becoming '_'), name <name>, path the folder ("/" for the root), main_file
+// the file name, is_script, type Lua, no requirements, no opens. False when
+// the path has no ".lua" file name, or when the folder does not fit path or
+// the file name does not fit main_file (63 characters).
+bool app_manifest_script_entry(const char *script_path, app_entry_t *app);
+// Only the id (and the same refusals), for a caller with no room for an entry.
+bool app_manifest_script_id(const char *script_path, char id[80]);
+
 // An app id safe to use as a path component (/data/<id>/...):
 // non-empty, shorter than app_entry_t.id, only [A-Za-z0-9._-], and neither
 // "." nor containing "..", and not ending in "." (FatFS strips it).
 bool app_manifest_id_valid(const char *id);
+
+// Ids starting with "script." (any case) belong to Run script: an app may not
+// have one (the launcher refuses it), so a script's data folder
+// /data/script.<name> can never be an app's own.
+bool app_manifest_id_reserved(const char *id);
 
 // Is `name` one of the space-separated names in `list` (app_entry_t
 // .requirements)?  Whole names only.

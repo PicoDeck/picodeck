@@ -378,8 +378,12 @@ set(PICODECK_CORE_SOURCES
     ${PICODECK_ROOT}/src/os/native_loader.c
     ${PICODECK_ROOT}/src/os/elf_plan.c
     ${PICODECK_ROOT}/src/os/fs_path.c
+    ${PICODECK_ROOT}/src/os/open_session.c
     ${PICODECK_ROOT}/src/os/app_identity.c
     ${PICODECK_ROOT}/src/os/app_manifest.c
+    ${PICODECK_ROOT}/src/os/file_types.c
+    ${PICODECK_ROOT}/src/os/file_open.c
+    ${PICODECK_ROOT}/src/os/open_with.c
     ${PICODECK_ROOT}/src/os/lua_bridge.c
     ${PICODECK_ROOT}/src/os/lua_bridge_display.c
     ${PICODECK_ROOT}/src/os/lua_bridge_input.c
@@ -432,6 +436,7 @@ set(PICODECK_CORE_SOURCES
     ${PICODECK_ROOT}/src/os/small_alloc.c
     ${PICODECK_ROOT}/src/os/crashlog.c
     ${PICODECK_ROOT}/src/os/system_menu.c
+    ${PICODECK_ROOT}/src/os/default_apps_page.c
     ${PICODECK_ROOT}/src/os/idle_dim.c
     ${PICODECK_ROOT}/src/os/screenshot.c
     ${PICODECK_ROOT}/src/os/terminal.c

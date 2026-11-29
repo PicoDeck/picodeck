@@ -99,6 +99,23 @@ def test_api_version_matches_main_c(probe):
         f"g_api.version = {abi.api_version()}")
 
 
+def test_api_open_file_getters_without_a_file(probe):
+    """API version 12's openedFile is NULL (not "") for a plain launch, and
+    wasReturned is false."""
+    assert abi.api_version() >= 12
+    assert "PROBE open file=- returned=0" in probe["lines"], probe["lines"]
+
+
+def test_api_opened_file_and_returned_flag(simulator):
+    """Launched with a file, the probe reads its canonical path through
+    openedFile (the identity's, C-owned) and wasReturned is still false."""
+    simulator.launch_app("native_api_probe", file="/files/x.aa")
+    outcome = simulator.wait_for_exit(timeout=15)
+    assert outcome.get("result") == "returned", outcome
+    lines = [re.sub(r"^\[APP\] ", "", t) for t in log_texts(simulator.get_log_lines())]
+    assert "PROBE open file=/files/x.aa returned=0" in lines, lines
+
+
 def test_api_struct_matches_os_h(probe):
     """The probe's compiled PicoCalcAPI (sdk/native/os.h) == src/os/os.h's."""
     layout = abi.api_layout()

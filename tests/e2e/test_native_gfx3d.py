@@ -161,7 +161,9 @@ def test_gfx3d_stats_logged(target):
         # 160 x 160 of quad, 40 x 40 of sprite.
         assert _stats(lines) == {"tris_in": 2, "culled": 0, "clipped": 0, "drawn": 2,
                                  "sprites": 1, "overflow": 0, "pixels": 27200}
-        assert "PROBE version=11" in lines, lines
+        # 11 added the table; later versions only add after it.
+        versions = [int(ln.split("=", 1)[1]) for ln in lines if ln.startswith("PROBE version=")]
+        assert versions and versions[-1] >= 11, lines
         if target.kind == "sim":  # on the device a serial line can be dropped
             target.wait_for_log(r"PROBE stats tris_in=2", since=cursor)
     finally:

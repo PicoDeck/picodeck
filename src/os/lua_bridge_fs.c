@@ -17,26 +17,33 @@
 //   /apps/<dir>/   — read-only (their own bundle)
 //   /data/<id>/    — read + write (their own data directory)
 //   /system/lib/   — read-only (shared libraries)
+// and, for an app launched with a file (APP_FILE):
+//   the file's folder and its direct children — read-only (fs.listDir of a
+//     subfolder returns the names in it; its files cannot be read)
+//   the file itself — read + write when the app that asked could write it
+//     (the dev console's launch-file: always), else read-only
 // Relative paths and any path containing ".." are always rejected.
 //
 // The identity and grants come from app_identity (set in C by the runner),
-// never from the APP_DIR / APP_ID / APP_REQUIREMENTS globals, which the app
-// can overwrite.  The rules themselves are fs_path_allowed() (fs_path.c,
-// host-tested).
+// never from the APP_DIR / APP_ID / APP_REQUIREMENTS / APP_FILE globals,
+// which the app can overwrite.  The rules themselves are fs_path_allowed_ex()
+// (fs_path.c, host-tested), fed by app_identity_access().
 
 bool fs_sandbox_check(lua_State *L, const char *path, bool write) {
   (void)L;
-  const app_identity_t *me = app_identity_current();
-  if (!me)
-    return fs_path_allowed(path, write, NULL, NULL, false);
-  return fs_path_allowed(path, write, me->dir, me->data_dir, me->root_fs);
+  fs_access_t a;
+  app_identity_access(&a);
+  return fs_path_allowed_ex(path, write, &a);
 }
 
 // The SD volume root ("/", "//", "/.", "/./"...: slashes and whole "."
 // segments only). FatFS f_stat refuses it (the root has no
 // directory entry) while the simulator's host stat() succeeds, so exists /
 // stat / isDir answer for it here, identically on both: an existing, empty-
-// sized directory. Only a root-filesystem app gets past fs_sandbox_check.
+// sized directory. fs_sandbox_check lets "/" through only for a root-filesystem
+// app or one opened with a file at the root (grant_dir "/": the folder itself
+// is readable). A delete of "/" still needs write, which only grant_file
+// gives, and grant_file is never "/".
 static bool path_is_root(const char *path) {
   if (path[0] != '/') return false;
   for (const char *c = path; *c;) {

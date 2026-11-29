@@ -103,6 +103,14 @@ static void lua_show_launch_failure(const app_entry_t *app, const char *line1,
 #define LUA_STACK_TOP_AT 0xA00u
 #define LUA_STACK_ALLOC (LUA_VM_STACK_SIZE + LUA_STACK_TOP_WAY)
 
+// The file an app runs: main.lua, or a script's own file (a script in the
+// root folder is "/top.lua", not "//top.lua").
+#define LUA_MAIN_PATH_MAX (sizeof(((app_entry_t *)0)->path) + sizeof(((app_entry_t *)0)->main_file) + 2)
+static void lua_main_path(const app_entry_t *app, char *out, size_t n) {
+  snprintf(out, n, "%s%s%s", app->path, strcmp(app->path, "/") == 0 ? "" : "/",
+           app->main_file[0] ? app->main_file : "main.lua");
+}
+
 typedef struct {
   const app_entry_t *app;
   char *lua_src;      // freed by the VM body once parsed
@@ -185,14 +193,30 @@ static void lua_vm_body(void *arg) {
   lua_setfield(L, -2, "audio");
   lua_setglobal(L, "APP_REQUIREMENTS");
 
+  // The file the app was opened with (nil for none) and whether it was
+  // launched back to.  Copies of the identity's, for convenience only.
+  {
+    const app_identity_t *me = app_identity_current();
+    if (me && me->opened_file[0])
+      lua_pushstring(L, me->opened_file);
+    else
+      lua_pushnil(L);
+    lua_setglobal(L, "APP_FILE");
+    lua_pushboolean(L, me && me->returned);
+    lua_setglobal(L, "APP_RETURNED");
+  }
+
   // ── Load and execute ──────────────────────────────────────────────────────
   display_clear(C_BG);
   display_flush();
 
+  char main_path[LUA_MAIN_PATH_MAX];
+  lua_main_path(app, main_path, sizeof(main_path));
+
   // Text only: app bundles must not smuggle in unverified bytecode. The chunk
   // name is the file's, so errors read /apps/x/main.lua:3: as a module's do.
-  char chunk_name[sizeof(app->path) + 12];
-  snprintf(chunk_name, sizeof(chunk_name), "@%s/main.lua", app->path);
+  char chunk_name[sizeof(app->path) + sizeof(app->main_file) + 3];
+  snprintf(chunk_name, sizeof(chunk_name), "@%s", main_path);
   int load_err = luaL_loadbufferx(L, ctx->lua_src, ctx->lua_len, chunk_name, "t");
   umm_free(ctx->lua_src);
 
@@ -258,8 +282,9 @@ static bool lua_run_app(const app_entry_t *app) {
   }
 
   // ── Load main.lua from SD ─────────────────────────────────────────────────
-  char main_path[160];
-  snprintf(main_path, sizeof(main_path), "%s/main.lua", app->path);
+
+  char main_path[LUA_MAIN_PATH_MAX];
+  lua_main_path(app, main_path, sizeof(main_path));
 
   int lua_len = 0;
   char *lua_src = sdcard_read_file(main_path, &lua_len);

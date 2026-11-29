@@ -31,6 +31,12 @@ endfunction()
 
 picodeck_fuzz_target(fuzz_elf_plan SOURCES ${PICODECK_ROOT}/src/os/elf_plan.c)
 picodeck_fuzz_target(fuzz_app_manifest SOURCES ${PICODECK_ROOT}/src/os/app_manifest.c)
+picodeck_fuzz_target(fuzz_fs_grant SOURCES ${PICODECK_ROOT}/src/os/fs_path.c ${PICODECK_ROOT}/src/os/mv_path.c)
+picodeck_fuzz_target(fuzz_file_types
+                     SOURCES ${PICODECK_ROOT}/src/os/file_types.c ${PICODECK_ROOT}/src/os/app_manifest.c
+                             ${PICODECK_ROOT}/tests/unit/fakes/sdcard_fake.c
+                             ${PICODECK_ROOT}/tests/unit/fakes/umm_fake.c
+                     INCLUDES ${PICODECK_ROOT}/simulator/stubs ${PICODECK_ROOT}/src/drivers)
 picodeck_fuzz_target(fuzz_wav SOURCES ${PICODECK_ROOT}/src/drivers/wav.c INCLUDES ${PICODECK_ROOT}/src/drivers)
 picodeck_fuzz_target(fuzz_qoa SOURCES ${PICODECK_ROOT}/src/drivers/qoa.c
                      INCLUDES ${PICODECK_ROOT}/src/drivers ${PICODECK_ROOT}/simulator/stubs)

@@ -120,7 +120,7 @@ for line in call("get_log_buffer", tail=20)["lines"]:
 
 | Method | Does |
 |---|---|
-| `launch_app {name}` | Starts an app; replies `{queued, busy, launch_id}`. It rescans `/apps` once if the name is not found |
+| `launch_app {name, file?}` | Starts an app, optionally opened with `file` (an absolute path, which the app may read and write, as with `launch-file`; a bad one is an error reply); replies `{queued, busy, launch_id}`. It rescans `/apps` once if the name is not found |
 | `exit_app`, `get_running_app`, `get_last_outcome` | Asks the app to exit; what runs; how the last one ended: `result` is `returned`, `error`, `exit_sentinel` (Exit App, `sys.exit`) or `load_failed` |
 | `rescan_apps` | Reads `/apps` again, after editing an `app.json` |
 | `inject_button {button, action}` | `action` is `click`, `press` or `release`; `button` is `up down left right enter esc menu tab backspace del shift ctrl fn f1`-`f5` |
@@ -283,6 +283,7 @@ In the simulator, send the same words through the [`dev_command`](#driving-it-fr
 | `help` | Lists commands | yes | no |
 | `ver`, `status` | Build; app, uptime, WiFi, SD, battery | yes | no (`get_running_app`, `--build-info`) |
 | `launch <app>` | Starts an app by id, name or folder | yes | no (`launch_app`) |
+| `launch-file <app> <path>` | As `launch`, opening the app with the file at `<path>` (`APP_FILE`), which it may read and write (the owner's tool; through `sys.open` the file is writable only when the asking app could write it: [Opened files](Global-Variables-and-Permissions.md#opened-files)); `<app>` is one token. A bad path replies `launch-file: bad path` at once (the running app is not exited) | yes | yes (queues the launch; `launch_app(file=)`) |
 | `exit` | Asks the running app to exit | yes | yes |
 | `list [all]` | Lists apps; `all` adds hidden ones | yes | yes (to the log) |
 | `keypress <key>`, `keydown`, `keyup` | Injects keys | yes | no (`inject_button`, `inject_char`) |
