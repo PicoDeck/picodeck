@@ -164,6 +164,10 @@ def test_malformed_elf_refused(simulator, test_sd_card, case):
     knobs, reason = CASES[case]
     name = f"badelf_{case}"
     stage_native_app(test_sd_card, name, build_elf(**knobs))
+    # On a fresh card the launcher's boot scan writes /system/file-types.json
+    # (types it sees for the first time), and on a busy host it may still be
+    # writing it: wait for the scan's last step, or the snapshot races it.
+    simulator.wait_for_log(r"^\[OPEN\] file types noted: ", timeout=LOAD_TIMEOUT, src="os")
     before = sd_snapshot(test_sd_card)
     mark = len(simulator.get_output()["stderr"].splitlines())
 

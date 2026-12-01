@@ -292,18 +292,31 @@ file_open_status_t file_open_request(const char *path, unsigned flags, char *why
 // ── At every scan ───────────────────────────────────────────────────────────
 
 static void note_scan_body(void *arg) {
-  (void)arg;
+  const char **outcome = arg;
   ft_store_t *store = ft_store_load();
-  if (!store)
-    return;  // no memory, or a store that is there but unreadable: leave it
+  if (!store) {
+    *outcome = "left alone";  // no memory, or a store that is there but unreadable
+    return;
+  }
   ft_handler_t h[FO_HANDLERS_MAX];
   int n = launcher_handlers(h, FO_HANDLERS_MAX);
-  if (ft_note_handlers(store, h, n) && !ft_store_save(store))
+  if (!ft_note_handlers(store, h, n)) {
+    *outcome = "unchanged";
+  } else if (ft_store_save(store)) {
+    *outcome = "saved";
+  } else {
+    *outcome = "not saved";
     printf("[OPEN] could not save %s\n", FT_STORE_PATH);
+  }
   ft_store_free(store);
 }
 
 void file_open_note_scan(void) {
-  if (!app_stack_run_os(note_scan_body, NULL))
+  const char *outcome = "not noted";
+  if (!app_stack_run_os(note_scan_body, &outcome))
     printf("[OPEN] no memory for the OS stack: file types not noted\n");
+  // The scan's last step, to the simulator's test log only (nothing on the
+  // firmware): a test that compares the card waits for it, since on a fresh
+  // card this scan writes the store (test_native_malformed.py).
+  sim_log_os("[OPEN] file types noted: %s", outcome);
 }
