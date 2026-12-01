@@ -13,7 +13,9 @@ rows carry a tag: `default`, `new` or `from the store` (an id outside
 net.picodeck. and com.picocalc.: every com.test. fixture here).
 """
 
+import errno
 import json
+import os
 import time
 from pathlib import Path
 
@@ -497,10 +499,11 @@ def test_held_enter_does_not_answer_the_list(host_enter, sim_factory, test_sd_ca
     assert _store(sd)["aa"]["default"] == ""
 
 
-def _cycling(sd):
-    """A handler that opens its own file at every start, returned or not."""
+def _cycling(sd, before_open=""):
+    """A handler that opens its own file at every start, returned or not.
+    `before_open` runs in the caller just before its open."""
     _file(sd, "files/x.aa")
-    _caller(sd, OPEN("caller", "/files/x.aa"))
+    _caller(sd, before_open + "\n" + OPEN("caller", "/files/x.aa"))
     again = OPEN("hand_a", "/files/x.aa")
     stage_lua_app(sd, "hand_a", node("hand_a", start=again, back=again),
                   hidden=False, opens=["aa"])
@@ -528,21 +531,47 @@ def test_apps_that_keep_opening_each_other_are_stopped(sim_factory, test_sd_card
         "[LAUNCHER] Session ended: apps kept opening each other"]
 
 
+def _release(gate, timeout=10.0):
+    """Open the named pipe `gate` for writing once its reader is there, and
+    close it: the reader's open returns, and its read finds the end."""
+    deadline = time.monotonic() + timeout
+    while True:
+        try:
+            fd = os.open(gate, os.O_WRONLY | os.O_NONBLOCK)
+            break
+        except OSError as e:  # ENXIO: nobody has it open for reading yet
+            if e.errno != errno.ENXIO:
+                raise
+            assert time.monotonic() < deadline, f"nothing opened {gate} to read"
+            time.sleep(0.01)
+    os.close(fd)
+
+
 def test_menu_key_ends_a_session_that_keeps_opening(sim_factory, test_sd_card):
+    """F10 between two apps ends the session at once. The press goes in while
+    the caller waits on a named pipe just before its open: the simulator's
+    count hook first fires after LUA_HOOK_COUNT (128) instructions, so the
+    caller has had no service pass to take the press, and after the open its
+    service pass raises its exit before it looks at the menu key. The pass
+    between the two apps takes it. Waiting for a log line instead raced the
+    hops: unpaced (CI) all eight take ~30 ms, and the loop guard ended the
+    session first."""
     sd = test_sd_card
-    _cycling(sd)
-    sim = sim_factory(sd)
-    sim.launch_app("caller")
-    # The caller's own open: the press is latched before hand_a's first start
-    # (an app's service pass raises its exit before it looks at the menu key),
-    # and the next pass between two apps takes it.
-    sim.wait_for_log(r"^\[OPEN\] \.aa -> com\.test\.hand_a$", timeout=20, src="os")
-    sim.keypress("f10")
-    sim.wait_for_exit(timeout=30)
+    gate = sd / "files" / "gate"
+    _cycling(sd, before_open='picocalc.fs.readFile("/files/gate")')
+    os.mkfifo(gate)
+    try:
+        sim = sim_factory(sd)
+        sim.launch_app("caller")
+        sim.wait_for_log(r"^NODE caller start ", timeout=20, src="lua")
+        sim.keypress("f10")
+        _release(gate)
+        sim.wait_for_exit(timeout=30)
+    finally:
+        gate.unlink()
     assert _os(sim, "[LAUNCHER] Session ended: ") == [
         "[LAUNCHER] Session ended: menu key"]
-    starts = [n for n in _nodes(sim) if n.startswith("hand_a start")]
-    assert len(starts) < 7
+    assert _nodes(sim) == ["caller start file=nil returned=false"]
     assert SimTarget(sim).status()["app"] == "launcher"
 
 

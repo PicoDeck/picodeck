@@ -254,15 +254,23 @@ def doc_block(page, heading):
 def test_doc_complete_example_scrolls_and_exits(simulator, test_sd_card):
     stage_lua_app(test_sd_card, "term_doc", doc_block("API-Terminal.md", "## Complete example"))
     simulator.launch_app("term_doc")
-    simulator.wait_frames(1)
-    time.sleep(0.2)
-    live = simulator.screenshot_pil().convert("RGB").tobytes()
 
     def press(key):
         seq = simulator.keypress(key)["input_seq"]
         simulator.wait_input_consumed(seq)
         time.sleep(0.15)
         return simulator.screenshot_pil().convert("RGB").tobytes()
+
+    # The example draws once, before its loop, and then only for a key it acts
+    # on; nothing reads keys between the launcher and that loop. So once the
+    # app runs and has read a key it ignores (Left), its first frame is up.
+    # (wait_frames(1) after the launch raced it: on a busy host the count it
+    # starts from could already hold that one frame.)
+    deadline = time.monotonic() + 10
+    while (simulator.call("get_running_app") or {}).get("name") != "term_doc":
+        assert time.monotonic() < deadline, "term_doc did not start"
+        time.sleep(0.01)
+    live = press("left")
 
     up1 = press("up")
     assert up1 != live, "Up did not scroll back"

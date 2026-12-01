@@ -12,7 +12,10 @@ pytestmark = pytest.mark.sd(fixtures=[], reserve=1)
 
 FONT_LINE = (0, 0, 320, 18)   # fonttest's "<i>/<n> <font> <w>x<h>" line
 TITLE = (0, 0, 150, 20)       # the header's title: "3D PicoCalc - AUTO - WIRE"
-MODEL = (60, 60, 260, 260)    # 3dtest's model, around the centre (160, 160)
+# 3dtest's model, around the centre (160, 160), above its help text: the help
+# (y 230-257) goes after 180 frames, which unpaced (CI's SDL2 has no vsync
+# under the dummy driver: ~220 fps) can fall between two samples.
+MODEL = (60, 60, 260, 230)
 
 
 def test_graphicstest_leaves_on_b(simulator):
@@ -55,7 +58,9 @@ def test_3dtest_a_toggles_manual_mode(simulator):
 def test_3dtest_held_dpad_turns_the_model_in_manual_mode(simulator):
     sim = simulator
     launch(sim, "3dtest")
+    auto = region(sim, TITLE)
     press(sim, "a")                      # manual: the model holds still
+    wait_region(sim, TITLE, lambda r: r != auto)
     time.sleep(0.3)
     still = region(sim, MODEL)
     time.sleep(0.3)
