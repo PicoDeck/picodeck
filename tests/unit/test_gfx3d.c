@@ -2634,6 +2634,42 @@ static void test_tmesh_draw_at(void) {
   gfx3d_free(g);
 }
 
+// Inside one mesh drawn at a depth given, its triangles still paint far to near by their own
+// depths: k squares one behind another, submitted nearest first, the nearest red over the rest.
+// For a few triangles and for many (80), so every way the call sorts them is held to it.
+static void test_tmesh_draw_at_sorts_within(void) {
+  gfx3d_t *g = gfx3d_new(W, H);
+  const int slot = tex_solid(g, 0, NEUTRAL);
+  const uint16_t tr = tm_expect(NEUTRAL, RED);
+  static const int ks[2] = {2, 40};
+  for (int t = 0; t < 2; t++) {
+    const int k = ks[t];
+    float *xyz = malloc(sizeof(float) * 12u * (size_t)k), *uv = malloc(sizeof(float) * 8u * (size_t)k);
+    uint16_t *col = malloc(sizeof(uint16_t) * 4u * (size_t)k), *idx = malloc(sizeof(uint16_t) * 6u * (size_t)k);
+    uint8_t *tex = malloc(2u * (size_t)k), *f = malloc(2u * (size_t)k);
+    for (int i = 0; i < k; i++) {
+      const float z = -5.0f - (float)i, s = world_of_px(60 + i, z);
+      const float q[12] = {-s, -s, z, s, -s, z, s, s, z, -s, s, z};
+      const float u[8] = {0, 0, 1, 0, 1, 1, 0, 1};
+      memcpy(xyz + 12 * i, q, sizeof q);
+      memcpy(uv + 8 * i, u, sizeof u);
+      for (int v = 0; v < 4; v++) col[4 * i + v] = i ? BLUE : RED;
+      const uint16_t b = (uint16_t)(4 * i), id[6] = {b, (uint16_t)(b + 1), (uint16_t)(b + 2), b, (uint16_t)(b + 2), (uint16_t)(b + 3)};
+      memcpy(idx + 6 * i, id, sizeof id);
+      tex[2 * i] = tex[2 * i + 1] = (uint8_t)slot;
+      f[2 * i] = f[2 * i + 1] = 0;
+    }
+    gfx3d_tmesh_t *m = tm_make(4 * k, 2 * k, xyz, uv, col, idx, tex, f);
+    gfx3d_begin(g, true, BG);
+    gfx3d_draw_tmesh_at(g, m, NULL, ORIGIN, 1, 10.0f);
+    render(g);
+    CHECK_EQ_U32(px(160, 160), tr);
+    gfx3d_tmesh_free(m);
+    free(xyz), free(uv), free(col), free(idx), free(tex), free(f);
+  }
+  gfx3d_free(g);
+}
+
 static void test_tmesh_no_cracks(void) {
   gfx3d_t *g = gfx3d_new(W, H);
   const int slot = tex_solid(g, 0, NEUTRAL);
@@ -5207,6 +5243,7 @@ int main(void) {
   test_tmesh_new_copies();
   test_tmesh_mixed_painter_order();
   test_tmesh_draw_at();
+  test_tmesh_draw_at_sorts_within();
   test_tmesh_stats();
   test_tmesh_near_clip();
   test_tmesh_cut_goes_as_whole();

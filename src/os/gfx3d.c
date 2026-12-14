@@ -1551,7 +1551,21 @@ GFX3D_TEX_FUNC static void process_tmesh(gfx3d_t *g, const gfx3d_tmesh_t *m, con
   }
   g->stats.culled += culled;
   if (at) {
-    qsort(order, (size_t)g->at_n, sizeof *order, order_cmp);
+    // A cell's mesh is a few triangles: sorted in place here, in RAM, rather than by qsort from
+    // flash, whose call costs more than the sort (1 ms a frame over a level's cells on the
+    // device). The same order as order_cmp; qsort for a big mesh.
+    if (g->at_n <= 32) {
+      for (int i = 1; i < g->at_n; i++) {
+        const gfx3d_order_t o = order[i];
+        int j = i;
+        for (; j > 0 && (order[j - 1].depth < o.depth ||
+                         (order[j - 1].depth == o.depth && order[j - 1].rec > o.rec)); j--)
+          order[j] = order[j - 1];
+        order[j] = o;
+      }
+    } else {
+      qsort(order, (size_t)g->at_n, sizeof *order, order_cmp);
+    }
     const int b = bucket_of(zn, zrange, at_depth);
     for (int i = 0; i < g->at_n; i++) link_rec(g, b, order[i].rec, REC_OTHER);
     g->at_order = NULL;
