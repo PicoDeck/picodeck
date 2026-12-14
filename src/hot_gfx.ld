@@ -57,7 +57,12 @@ SECTIONS
         *src/fonts/font.c.o(.text* .rodata*)
         *src/os/lua_bridge_display.c.o(.text* .rodata*)
         *src/drivers/display.c.o(.text* .rodata*)
-        /* Last, so that textured code moves nothing a flat scene runs: gfx3d.c. */
+        /* Last, so that textured code moves nothing a flat scene runs: gfx3d.c. And at 8152
+           bytes past an 8 KB boundary (0x1fd8, where it began before gfx3d_end_async), however
+           much gfx3d.c's other code grows: up to 8 KB of padding keeps a textured scene on
+           the cache sets it always used. Without it, the 776 bytes endAsync added before it
+           cost drawMeshAt 1.3 ms a frame on the PicoCalc (Buck Graves' E1L1 fly-through). */
+        . = . + ((8152 - (. % 8192) + 8192) % 8192);
         *src/os/gfx3d.c.o(.gfx3d_tex_text)
         . = ALIGN(4);
         __hot_gfx_end__ = .;

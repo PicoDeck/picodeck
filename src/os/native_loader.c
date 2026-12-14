@@ -152,6 +152,8 @@ static void __attribute__((unused)) native_launch_thunk(void *p) {
 // =============================================================================
 
 void native_res_release(int kind, void *h) {
+  // A scene the app left drawing (gfx3d_end_async) is drawn out before anything it reads goes.
+  gfx3d_finish_pending();
   switch (kind) {
   case NATIVE_RES_IMAGE:      image_free((pc_image_t *)h); break;
   case NATIVE_RES_SAMPLE:     sound_sample_destroy((sound_sample_t *)h); break;

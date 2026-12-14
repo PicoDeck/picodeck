@@ -284,7 +284,13 @@ void gfx3d_end(gfx3d_t *g, const gfx3d_target_t *t);
 // second core as far as the first begins its part late.
 void gfx3d_end_async(gfx3d_t *g, const gfx3d_target_t *t);
 void gfx3d_wait(gfx3d_t *g);
-void gfx3d_finish_pending(void);
+// The check is inline: every API call and draw makes it, and a call into flash for nothing on
+// each of a frame's hundreds of draws costs XIP cache lines (1.3 ms a frame on the PicoCalc).
+extern gfx3d_t *gfx3d_pending;  // the context whose scene gfx3d_end_async left, or NULL
+void gfx3d_finish_pending_now(void);
+static inline void gfx3d_finish_pending(void) {
+  if (gfx3d_pending) gfx3d_finish_pending_now();
+}
 bool gfx3d_project(const gfx3d_t *g, const float p[3], float *sx, float *sy,
                    float *depth);
 const gfx3d_stats_t *gfx3d_get_stats(const gfx3d_t *g);

@@ -429,7 +429,6 @@ gfx3d_tmesh_t *gfx3d_tmesh_new(const gfx3d_tmesh_desc_t *d) {
 }
 
 GFX3D_TEX_FUNC void gfx3d_tmesh_free(gfx3d_tmesh_t *m) {
-  gfx3d_finish_pending();  // a pending scene may be reading it
   if (m) GFX3D_FREE(m);
 }
 
@@ -883,7 +882,6 @@ __attribute__((always_inline)) static inline bool get_scratch(gfx3d_t *g, int nv
                                                               gfx3d_order_t **order) {
   const size_t vbytes = sizeof(gfx3d_vert_t) * (size_t)nverts;
   size_t have = 0;
-  gfx3d_finish_pending();  // a pending scene's tables are in the block
   uint8_t *const sram = (uint8_t *)gfx3d_sram_scratch(&have);
   if (sram && vbytes + sizeof(gfx3d_order_t) * (size_t)norder <= have) {
     *verts = (gfx3d_vert_t *)(void *)sram;
@@ -2471,10 +2469,10 @@ static void end_close(unsigned par, uint32_t us, uint32_t acc0, uint32_t hit0) {
   s_runs[0] = NULL;
 }
 
-// The scene gfx3d_end_async left with its second part posted: its context (NULL: none), what it
-// draws into (a copy: the caller's may be gone), its plan, and the lent block it holds.
+// The scene gfx3d_end_async left with its second part posted: its context (gfx3d_pending, NULL:
+// none), what it draws into (a copy: the caller's may be gone), its plan, and the lent block.
+gfx3d_t *gfx3d_pending;
 static struct {
-  gfx3d_t *g;
   gfx3d_target_t t;
   gfx3d_end_t e;
   par_plan_t p;
@@ -2489,9 +2487,9 @@ static void async_rest(void *arg) {
   par_finish(&s_async.e, &s_async.p);
 }
 
-void gfx3d_finish_pending(void) {
-  if (!s_async.g) return;
-  s_async.g = NULL;  // first: what it calls may come back here
+void gfx3d_finish_pending_now(void) {
+  if (!gfx3d_pending) return;
+  gfx3d_pending = NULL;  // first: what it calls may come back here
   if (!(s_async.lent && gfx3d_stack_call(s_async.lent + s_async.have - END_STACK_BYTES,
                                          END_STACK_BYTES, async_rest, NULL)))
     async_rest(NULL);
@@ -2499,7 +2497,7 @@ void gfx3d_finish_pending(void) {
 }
 
 void gfx3d_wait(gfx3d_t *g) {
-  if (g && s_async.g == g) gfx3d_finish_pending();
+  if (g && gfx3d_pending == g) gfx3d_finish_pending_now();
 }
 
 void gfx3d_end_async(gfx3d_t *g, const gfx3d_target_t *t) {
@@ -2520,7 +2518,7 @@ void gfx3d_end_async(gfx3d_t *g, const gfx3d_target_t *t) {
     par_plan(&s_async.e, &s_async.p);
     s_async.posted = gfx3d_par_now();
     if (gfx3d_par_post(par_band, &s_async.p.second)) {
-      s_async.g = g;
+      gfx3d_pending = g;
       s_async.lent = lent;
       s_async.have = have;
       s_async.acc0 = acc0;
