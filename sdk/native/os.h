@@ -954,6 +954,15 @@ typedef struct {
 //   call, far to near, each at its distance, paints it in the order given, where sorting
 //   each triangle by its centre can put a large far floor over a small near step. Sprites
 //   and drawMesh calls still sort by their own depths around it.
+// endAsync and wait (API version 15): end in two halves, for work of the app's own to run
+//   while the second core draws. endAsync starts the scene's second part there and returns;
+//   wait draws the first part here and returns once both are done. Between them, call
+//   nothing of gfx3d's (any call, on any context, first waits, so a mistake costs time,
+//   never pixels) and draw nothing over the clip rect's rows: they are being written. The
+//   back buffer and clip rect are the ones at endAsync. Where the scene is not split (a
+//   small clip, the second core busy or paused, the firmware's scratch SRAM taken by a
+//   video), endAsync draws it all and wait returns at once. The split leans toward the
+//   second core by as much as the app makes the first one late.
 // getStats: what the scene came to, from begin up to now. tris_in triangles submitted,
 //   culled dropped (frustum, back face, off screen, sprites too), clipped cut by the
 //   near plane, drawn rasterised, sprites rasterised, overflow past the capacity, pixels
@@ -1000,6 +1009,9 @@ typedef struct {
     // --- API version 13 (check api->version >= 13 first) ---
     void   (*drawMeshAt)(pc3d_t g, pc3dmesh_t m, const float rot[9], const float pos[3],
                          float scale, float depth);
+    // --- API version 15 ---
+    void   (*endAsync)(pc3d_t g);                // end, the second core drawing while the app works
+    void   (*wait)(pc3d_t g);                    // ... until this: then the first core's part
 } picocalc_gfx3d_t;
 
 // --- The complete OS API struct ---------------------------------------------
@@ -1040,6 +1052,7 @@ typedef struct PicoCalcAPI {
                                              // 12=sys->openFile/openedFile/wasReturned
                                              // 13=gfx3d->drawMeshAt
                                              // 14=gfx3d: 256 images (imageAdd)
+                                             // 15=gfx3d->endAsync/wait
     // --- API version 9: fields after `version` (check it first) ---
     const picocalc_gamepad_t     *gamepad;     // logical gamepad (PAD_*)
     // --- API version 11 ---

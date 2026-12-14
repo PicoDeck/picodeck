@@ -321,6 +321,7 @@ gfx3d_mesh_t *gfx3d_mesh_alloc(int nverts, int ntris) {
 }
 
 void gfx3d_mesh_free(gfx3d_mesh_t *m) {
+  gfx3d_finish_pending();  // a pending scene may be reading it
   if (m) GFX3D_FREE(m);
 }
 
@@ -428,6 +429,7 @@ gfx3d_tmesh_t *gfx3d_tmesh_new(const gfx3d_tmesh_desc_t *d) {
 }
 
 GFX3D_TEX_FUNC void gfx3d_tmesh_free(gfx3d_tmesh_t *m) {
+  gfx3d_finish_pending();  // a pending scene may be reading it
   if (m) GFX3D_FREE(m);
 }
 
@@ -453,6 +455,7 @@ __attribute__((weak)) void *gfx3d_sram_tier(size_t *bytes) {
 }
 
 void gfx3d_sram_take_back(void) {
+  gfx3d_finish_pending();
   gfx3d_t *const g = s_tier_user;
   if (!g) return;
   s_tier_user = NULL;
@@ -512,6 +515,7 @@ gfx3d_t *gfx3d_new_ex(int screen_w, int screen_h, int capacity) {
 }
 
 void gfx3d_free(gfx3d_t *g) {
+  gfx3d_finish_pending();
   if (!g) return;
   if (s_tier_user == g) s_tier_user = NULL;
   GFX3D_FREE(g->rec);
@@ -773,9 +777,13 @@ bool gfx3d_project(const gfx3d_t *g, const float p[3], float *sx, float *sy,
   return true;
 }
 
-const gfx3d_stats_t *gfx3d_get_stats(const gfx3d_t *g) { return &g->stats; }
+const gfx3d_stats_t *gfx3d_get_stats(const gfx3d_t *g) {
+  gfx3d_finish_pending();
+  return &g->stats;
+}
 
 void gfx3d_begin(gfx3d_t *g, bool clear, uint16_t clear_color) {
+  gfx3d_finish_pending();
   g->clear = clear;
   g->clear_color = clear_color;
   g->nrec = 0;
@@ -875,6 +883,7 @@ __attribute__((always_inline)) static inline bool get_scratch(gfx3d_t *g, int nv
                                                               gfx3d_order_t **order) {
   const size_t vbytes = sizeof(gfx3d_vert_t) * (size_t)nverts;
   size_t have = 0;
+  gfx3d_finish_pending();  // a pending scene's tables are in the block
   uint8_t *const sram = (uint8_t *)gfx3d_sram_scratch(&have);
   if (sram && vbytes + sizeof(gfx3d_order_t) * (size_t)norder <= have) {
     *verts = (gfx3d_vert_t *)(void *)sram;
@@ -2320,6 +2329,66 @@ static void par_band(void *arg) {
   b->us = gfx3d_par_now() - t0;
 }
 
+// A split scene's two parts: the second core's band, the first's clip, and where the split fell.
+// late: how long after the post the first core began its part (gfx3d_end_async's caller's work).
+typedef struct {
+  gfx3d_band_t second;
+  disp_clip_t first;
+  float f, *split;
+  int at, lo, hi;
+  uint32_t late;
+} par_plan_t;
+
+// Where a split scene divides, from the time each part took the last time (par_finish).
+static void par_plan(const gfx3d_end_t *e, par_plan_t *p) {
+  gfx3d_t *const g = e->g;
+  const disp_clip_t *const c = &e->c;
+  const bool cols = e->par != GFX3D_PAR_ROWS;
+  p->lo = cols ? c->x0 : c->y0;
+  p->hi = cols ? c->x1 : c->y1;
+  const int n = p->hi - p->lo + 1;
+  p->split = &g->par_split[cols][g->mirror ? 1 : 0];
+  p->f = *p->split;
+  if (!(p->f >= 0.04f && p->f <= 0.9f)) p->f = 0.5f;
+  p->at = p->lo + (int)(p->f * (float)n + 0.5f);
+  if (p->at < p->lo + 1) p->at = p->lo + 1;
+  if (p->at > p->hi) p->at = p->hi;
+  p->second = (gfx3d_band_t){g, e->t, *c, 0};
+  p->first = *c;
+  if (cols) {
+    p->second.c.x0 = p->at;
+    p->first.x1 = p->at - 1;
+  } else {
+    p->second.c.y0 = p->at;
+    p->first.y1 = p->at - 1;
+  }
+  p->late = 0;
+  memset(&s_par_stats, 0, sizeof s_par_stats);
+}
+
+// The first core's part of a split scene whose second part was posted, then the join, and the
+// split moved toward where both would end at once: halfway there, so that one odd frame moves it
+// little. Equal times for equal starts; a first core that began late gets fewer rows (columns).
+static void par_finish(const gfx3d_end_t *e, par_plan_t *p) {
+  gfx3d_t *const g = e->g;
+  const uint32_t t0 = gfx3d_par_now();
+  end_rows(g, e->t, &p->first);
+  const uint32_t us = gfx3d_par_now() - t0;
+  const bool there = gfx3d_par_join();
+  s_par_last_us[0] = us;
+  s_par_last_us[1] = p->second.us;
+  s_par_last_split = p->f;
+  g->stats.pixels += s_par_stats.pixels;
+  if (there && us && p->second.us) {
+    const float n0 = (float)(p->at - p->lo), n1 = (float)(p->hi + 1 - p->at), n = n0 + n1;
+    const float a = (float)us / n0, b = (float)p->second.us / n1;
+    const float even = (b * n - (float)p->late) / ((a + b) * n);
+    const float f = 0.5f * p->f + 0.5f * even;
+    const float least = p->late ? 0.05f : 0.15f;
+    *p->split = f < least ? least : f > 0.85f ? 0.85f : f;
+  }
+}
+
 // gfx3d_end's work, on whichever stack it is given. Split, the first core draws the rows (or
 // columns) before par_split and the second the rest, each walking every record and drawing what
 // reaches its part: a pixel is drawn by the same steps as unsplit, but for a textured triangle's
@@ -2330,73 +2399,41 @@ static void par_band(void *arg) {
 // one and the lower the near, and each evicts what the other reads.
 static void end_scene(void *arg) {
   const gfx3d_end_t *const e = (const gfx3d_end_t *)arg;
-  gfx3d_t *const g = e->g;
-  const gfx3d_target_t *const t = e->t;
-  const disp_clip_t *const c = &e->c;
   if (e->par != GFX3D_PAR_OFF) {
-    const bool cols = e->par != GFX3D_PAR_ROWS;
-    const int lo = cols ? c->x0 : c->y0, hi = cols ? c->x1 : c->y1, n = hi - lo + 1;
-    float *const split = &g->par_split[cols][g->mirror ? 1 : 0];
-    float f = *split;
-    if (!(f >= 0.1f && f <= 0.9f)) f = 0.5f;
-    int at = lo + (int)(f * (float)n + 0.5f);
-    if (at < lo + 1) at = lo + 1;
-    if (at > hi) at = hi;
-    gfx3d_band_t second = {g, t, *c, 0};
-    disp_clip_t first = *c;
-    if (cols) {
-      second.c.x0 = at;
-      first.x1 = at - 1;
-    } else {
-      second.c.y0 = at;
-      first.y1 = at - 1;
-    }
-    memset(&s_par_stats, 0, sizeof s_par_stats);
-    if (gfx3d_par_post(par_band, &second)) {
+    par_plan_t p;
+    par_plan(e, &p);
+    if (gfx3d_par_post(par_band, &p.second)) {
       if (e->par == GFX3D_PAR_SERIAL) {
         const uint32_t t1 = gfx3d_par_now();
         while (!gfx3d_par_done() && gfx3d_par_now() - t1 < 1000000u) {
         }
       }
-      const uint32_t t0 = gfx3d_par_now();
-      end_rows(g, t, &first);
-      const uint32_t us = gfx3d_par_now() - t0;
-      const bool there = gfx3d_par_join();
-      s_par_last_us[0] = us;
-      s_par_last_us[1] = second.us;
-      s_par_last_split = f;
-      g->stats.pixels += s_par_stats.pixels;
-      if (there && us && second.us) {
-        // Each part's time per row (column), and the split that would give them equal times;
-        // halfway there, so that one odd frame moves it little.
-        const float n0 = (float)(at - lo), n1 = (float)(hi + 1 - at);
-        const float a = (float)us / n0, b = (float)second.us / n1;
-        const float even = b / (a + b);
-        f = 0.5f * f + 0.5f * even;
-        *split = f < 0.15f ? 0.15f : f > 0.85f ? 0.85f : f;
-      }
+      par_finish(e, &p);
       return;
     }
   }
-  end_rows(g, t, c);
+  end_rows(e->g, e->t, &e->c);
 }
 
-void gfx3d_end(gfx3d_t *g, const gfx3d_target_t *t) {
-  gfx3d_end_t e = {g, t,
-                   {t->clip_x0 > g->vx ? t->clip_x0 : g->vx,
-                    t->clip_y0 > g->vy ? t->clip_y0 : g->vy,
-                    t->clip_x1 < g->vx + g->vw - 1 ? t->clip_x1 : g->vx + g->vw - 1,
-                    t->clip_y1 < g->vy + g->vh - 1 ? t->clip_y1 : g->vy + g->vh - 1},
-                   GFX3D_PAR_OFF};
-  if (e.c.x1 < e.c.x0 || e.c.y1 < e.c.y0) return;
-  s_ref_x0 = e.c.x0;
-  s_ref_x1 = e.c.x1;
+// gfx3d_end's start: the scene's clip, the lent block's tables, and whether it splits. False for an
+// empty clip (nothing to draw).
+static bool end_setup(gfx3d_t *g, const gfx3d_target_t *t, gfx3d_end_t *e, uint8_t **lent,
+                      size_t *have) {
+  *e = (gfx3d_end_t){g, t,
+                     {t->clip_x0 > g->vx ? t->clip_x0 : g->vx,
+                      t->clip_y0 > g->vy ? t->clip_y0 : g->vy,
+                      t->clip_x1 < g->vx + g->vw - 1 ? t->clip_x1 : g->vx + g->vw - 1,
+                      t->clip_y1 < g->vy + g->vh - 1 ? t->clip_y1 : g->vy + g->vh - 1},
+                     GFX3D_PAR_OFF};
+  if (e->c.x1 < e->c.x0 || e->c.y1 < e->c.y0) return false;
+  s_ref_x0 = e->c.x0;
+  s_ref_x1 = e->c.x1;
   // The lent SRAM, for this call: the sprite fill's tables, runs and images' palettes at its start
   // (fog_table, spr_pals_t), and at its end the stack the rest runs on, as the app's own stack is
   // PSRAM.
-  size_t have = 0;
-  uint8_t *const lent = (uint8_t *)gfx3d_sram_scratch(&have);
-  s_fog_lut = lent && have >= SPR_LENT_BYTES ? (uint16_t *)(void *)lent : NULL;
+  *have = 0;
+  *lent = (uint8_t *)gfx3d_sram_scratch(have);
+  s_fog_lut = *lent && *have >= SPR_LENT_BYTES ? (uint16_t *)(void *)*lent : NULL;
   s_fog_made = 0;
   s_runs[0] = s_fog_lut ? (disp_run_t *)(void *)((uint8_t *)s_fog_lut + FOG_LUT_BYTES) : NULL;
   // Two cores only where there are no sprites or they are the context's own (the second core
@@ -2406,23 +2443,22 @@ void gfx3d_end(gfx3d_t *g, const gfx3d_target_t *t) {
   if (!g->mirror) s_par_frame++;
   const unsigned mode = s_par_modes[s_par_frame & 1u];
   const bool may = (!g->has_sprites || !t->sprite || t->sprite == gfx3d_image_resolve) &&
-                   e.c.y1 - e.c.y0 >= 31 && e.c.x1 - e.c.x0 >= 31;
-  e.par = (uint8_t)(may ? mode : GFX3D_PAR_OFF);
-  if (e.par != GFX3D_PAR_OFF && s_fog_lut && t->ud == g)
+                   e->c.y1 - e->c.y0 >= 31 && e->c.x1 - e->c.x0 >= 31;
+  e->par = (uint8_t)(may ? mode : GFX3D_PAR_OFF);
+  if (e->par != GFX3D_PAR_OFF && s_fog_lut && t->ud == g)
     for (int i = 0; i < g->nimg; i++)
       if (!g->img[i].ncol) (void)img_index(g, (unsigned)i);
-  uint32_t acc0, hit0, acc1, hit1;
-  gfx3d_par_cache(&acc0, &hit0);
-  const uint32_t t0 = gfx3d_par_now();
-  if (!(lent && have >= SPR_LENT_BYTES + END_STACK_BYTES &&
-        gfx3d_stack_call(lent + have - END_STACK_BYTES, END_STACK_BYTES, end_scene, &e)))
-    end_scene(&e);
-  const uint32_t us = gfx3d_par_now() - t0;
+  return true;
+}
+
+// gfx3d_end's close: the `par` dev command's figures for its mode, and the lent block given back.
+static void end_close(unsigned par, uint32_t us, uint32_t acc0, uint32_t hit0) {
+  uint32_t acc1, hit1;
   gfx3d_par_cache(&acc1, &hit1);
-  uint32_t *const ms = s_par_mode_stats[e.par];
+  uint32_t *const ms = s_par_mode_stats[par];
   ms[0]++;
   ms[1] += us;
-  if (e.par != GFX3D_PAR_OFF) {
+  if (par != GFX3D_PAR_OFF) {
     ms[4] += s_par_last_us[0];
     ms[5] += s_par_last_us[1];
   }
@@ -2433,4 +2469,83 @@ void gfx3d_end(gfx3d_t *g, const gfx3d_target_t *t) {
   }
   s_fog_lut = NULL;  // the block is the next borrower's: nothing keeps pointing into it
   s_runs[0] = NULL;
+}
+
+// The scene gfx3d_end_async left with its second part posted: its context (NULL: none), what it
+// draws into (a copy: the caller's may be gone), its plan, and the lent block it holds.
+static struct {
+  gfx3d_t *g;
+  gfx3d_target_t t;
+  gfx3d_end_t e;
+  par_plan_t p;
+  uint8_t *lent;
+  size_t have;
+  uint32_t posted, acc0, hit0;
+} s_async;
+
+static void async_rest(void *arg) {
+  (void)arg;
+  s_async.p.late = gfx3d_par_now() - s_async.posted;
+  par_finish(&s_async.e, &s_async.p);
+}
+
+void gfx3d_finish_pending(void) {
+  if (!s_async.g) return;
+  s_async.g = NULL;  // first: what it calls may come back here
+  if (!(s_async.lent && gfx3d_stack_call(s_async.lent + s_async.have - END_STACK_BYTES,
+                                         END_STACK_BYTES, async_rest, NULL)))
+    async_rest(NULL);
+  end_close(s_async.e.par, gfx3d_par_now() - s_async.posted, s_async.acc0, s_async.hit0);
+}
+
+void gfx3d_wait(gfx3d_t *g) {
+  if (g && s_async.g == g) gfx3d_finish_pending();
+}
+
+void gfx3d_end_async(gfx3d_t *g, const gfx3d_target_t *t) {
+  gfx3d_finish_pending();
+  gfx3d_end_t e;
+  uint8_t *lent;
+  size_t have;
+  if (!end_setup(g, t, &e, &lent, &have)) return;
+  uint32_t acc0, hit0;
+  gfx3d_par_cache(&acc0, &hit0);
+  // Only a split by rows or columns, with the lent block (its tables are the second core's now,
+  // and its stack the first's part's later).
+  if ((e.par == GFX3D_PAR_ROWS || e.par == GFX3D_PAR_COLS) && lent &&
+      have >= SPR_LENT_BYTES + END_STACK_BYTES) {
+    s_async.t = *t;
+    s_async.e = e;
+    s_async.e.t = &s_async.t;
+    par_plan(&s_async.e, &s_async.p);
+    s_async.posted = gfx3d_par_now();
+    if (gfx3d_par_post(par_band, &s_async.p.second)) {
+      s_async.g = g;
+      s_async.lent = lent;
+      s_async.have = have;
+      s_async.acc0 = acc0;
+      s_async.hit0 = hit0;
+      return;
+    }
+  }
+  const uint32_t t0 = gfx3d_par_now();
+  if (!(lent && have >= SPR_LENT_BYTES + END_STACK_BYTES &&
+        gfx3d_stack_call(lent + have - END_STACK_BYTES, END_STACK_BYTES, end_scene, &e)))
+    end_scene(&e);
+  end_close(e.par, gfx3d_par_now() - t0, acc0, hit0);
+}
+
+void gfx3d_end(gfx3d_t *g, const gfx3d_target_t *t) {
+  gfx3d_finish_pending();
+  gfx3d_end_t e;
+  uint8_t *lent;
+  size_t have;
+  if (!end_setup(g, t, &e, &lent, &have)) return;
+  uint32_t acc0, hit0;
+  gfx3d_par_cache(&acc0, &hit0);
+  const uint32_t t0 = gfx3d_par_now();
+  if (!(lent && have >= SPR_LENT_BYTES + END_STACK_BYTES &&
+        gfx3d_stack_call(lent + have - END_STACK_BYTES, END_STACK_BYTES, end_scene, &e)))
+    end_scene(&e);
+  end_close(e.par, gfx3d_par_now() - t0, acc0, hit0);
 }

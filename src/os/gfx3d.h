@@ -274,6 +274,17 @@ void gfx3d_set_sprite_fog(gfx3d_t *g, bool on);
 // Fills the viewport ∩ target clip ∩ sky rows (sky, else the clear colour if any), then
 // rasterises the scene far to near in the viewport ∩ target clip.
 void gfx3d_end(gfx3d_t *g, const gfx3d_target_t *t);
+// gfx3d_end in two halves, so the caller's own work runs while the second core draws: where the
+// scene splits (rows or columns, the lent block lent), gfx3d_end_async posts the second core's
+// part and returns, and gfx3d_wait draws the first's and joins; where it does not, or the second
+// core declines, gfx3d_end_async draws it all and gfx3d_wait does nothing. In between, the scene's
+// rows of the target are being written, and no gfx3d call may run but gfx3d_wait: every one,
+// gfx3d_end_async's and gfx3d_end's included, first finishes a scene left pending
+// (gfx3d_finish_pending), as do the lent block's other borrowers. The split moves toward the
+// second core as far as the first begins its part late.
+void gfx3d_end_async(gfx3d_t *g, const gfx3d_target_t *t);
+void gfx3d_wait(gfx3d_t *g);
+void gfx3d_finish_pending(void);
 bool gfx3d_project(const gfx3d_t *g, const float p[3], float *sx, float *sy,
                    float *depth);
 const gfx3d_stats_t *gfx3d_get_stats(const gfx3d_t *g);

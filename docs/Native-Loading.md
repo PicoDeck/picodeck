@@ -208,6 +208,7 @@ The `api->version` field indicates which additions are present:
 - `12` — `sys->openFile`, `sys->openedFile`, `sys->wasReturned` (opening files)
 - `13` — `gfx3d->drawMeshAt` (a mesh painted at the depth the app gives: level geometry in the app's own order)
 - `14` — `gfx3d->imageAdd` holds 256 images in a context (64 before)
+- `15` — `gfx3d->endAsync` and `gfx3d->wait` (`end` in two halves: the app's own work runs while the second core draws)
 
 #### Which firmware has which version
 
