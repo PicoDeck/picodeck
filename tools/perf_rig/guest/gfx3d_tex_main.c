@@ -80,7 +80,8 @@ static int level_of(const gfx3d_test_vert_t *a, const gfx3d_test_vert_t *b, cons
   const float dv = absf(b->v - a->v) > absf(c->v - a->v) ? absf(b->v - a->v) : absf(c->v - a->v);
   const float scr = dx > dy ? dx : dy, tex = (du > dv ? du : dv) * 64.0f;
   const float r = tex / (scr < 1.0f ? 1.0f : scr);
-  return r < 2.83f ? 0 : r < 5.66f ? 1 : r < 11.3f ? 2 : r < 22.6f ? 3 : 4;
+  // gfx3d_tex.h's TEX_MIP_RATIO, then one more level per doubling.
+  return r < 1.41f ? 0 : r < 2.83f ? 1 : r < 5.66f ? 2 : r < 11.3f ? 3 : 4;
 }
 
 static void run_terrain(gfx3d_t *g, const int *slots, int frame) {

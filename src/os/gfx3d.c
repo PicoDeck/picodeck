@@ -100,6 +100,7 @@ typedef struct {
       int16_t x, y, w, h, sx, sy, sw, sh;
       uint16_t slot;
       uint8_t fog;  // 0..31: how far towards the fog colour; 0 when sprite fog is off
+      float depth;  // its painter's depth, bias included: sprites of a bucket draw far to near
     } spr;
   } u;
   uint16_t color;  // triangles
@@ -225,6 +226,9 @@ struct gfx3d {
   float yaw;                 // gfx3d_set_camera's as it was given; NaN: V's
   float mirror_y;            // 2 * plane_y
   float real_cam_y;          // the camera's own y while cam[1] is its reflection's
+  float par_split[2][2];     // gfx3d_end's first row (or column) of the second core, as a
+                             // fraction of the clip's, by axis and mirror; 0: not yet split
+  bool has_sprites;          // a sprite filed since gfx3d_begin: the target's function is called
 };
 
 // ── Small vector helpers ────────────────────────────────────────────────────
@@ -775,6 +779,7 @@ void gfx3d_begin(gfx3d_t *g, bool clear, uint16_t clear_color) {
   tier_acquire(g);
   memset(g->used, 0, sizeof g->own_used);
   memset(&g->stats, 0, sizeof g->stats);
+  g->has_sprites = false;
 }
 
 // ── Scene building ──────────────────────────────────────────────────────────
@@ -1230,6 +1235,7 @@ static int file_sprites(gfx3d_t *g, const gfx3d_sprite_t *s, int n, float bias, 
     r->u.spr.sh = (int16_t)sh;
     r->u.spr.slot = (uint16_t)slot;
     r->u.spr.fog = (uint8_t)level;
+    r->u.spr.depth = depth + bias;
     r->color = 0;
     r->next = REC_OTHER | REC_END;
     const int b = bucket_of(zn, zrange, depth + bias);
@@ -1272,12 +1278,16 @@ bool gfx3d_draw_sprite(gfx3d_t *g, int slot, const float pos[3], float size,
       sx > 0x7FFF || sy > 0x7FFF || sw > 0x7FFF || sh > 0x7FFF || !(size > 0.0f))
     return false;
   const gfx3d_sprite_t one = {pos[0], pos[1], pos[2], size, (uint32_t)slot};
-  return (g->mirror ? file_sprites_flipped : file_sprites)(g, &one, 1, bias, sx, sy, sw, sh) == 1;
+  const bool filed = (g->mirror ? file_sprites_flipped : file_sprites)(g, &one, 1, bias, sx, sy, sw, sh) == 1;
+  g->has_sprites |= filed;
+  return filed;
 }
 
 GFX3D_TEX_FUNC int gfx3d_draw_sprites(gfx3d_t *g, const gfx3d_sprite_t *s, int n, float bias) {
   if (!s || n <= 0) return 0;
-  return (g->mirror ? file_sprites_flipped : file_sprites)(g, s, n, bias, 0, 0, 0, 0);
+  const int filed = (g->mirror ? file_sprites_flipped : file_sprites)(g, s, n, bias, 0, 0, 0, 0);
+  if (filed > 0) g->has_sprites = true;
+  return filed;
 }
 
 // ── Textured meshes in a scene ──────────────────────────────────────────────
@@ -1657,19 +1667,41 @@ __attribute__((always_inline)) static inline int tex_mip(const gfx3d_tex_t *t, c
   return level;
 }
 
-// The vertices tex_tri reads: in SRAM on the device, where the stack is PSRAM.
-static tex_vert_t s_tex_verts[3];
+// What a core's raster counts into: the scene's stats for the first rows, or s_par_stats for
+// the rows gfx3d_end hands the second core, whichever core draws them (par_band), of which
+// gfx3d_end keeps only the pixels: the rest are counted for every record by both.
+static gfx3d_stats_t s_par_stats;
+static gfx3d_stats_t *s_stats_to[2];
+#define RSTAT(g, field) (s_stats_to[GFX3D_CORE_ID()] ? s_stats_to[GFX3D_CORE_ID()] : &(g)->stats)->field
+
+// The scene's columns, which a textured triangle's attributes start from whatever part of them
+// a core draws (tex_tri): gfx3d_end's clip.
+static int s_ref_x0, s_ref_x1;
+
+// The vertices tex_tri reads, a core's own: in SRAM on the device, where the stack is PSRAM.
+static tex_vert_t s_tex_verts[2][3];
 
 // A textured record: everything is read here, once, and the rest is tex_tri's.
 __attribute__((noinline)) GFX3D_TEX_FUNC static void raster_tex_tri(gfx3d_t *g, const gfx3d_target_t *t,
                                                                     const disp_clip_t *c,
                                                                     const gfx3d_rec_t *r) {
+  // A triangle wholly above or below the rows (the other core's, when gfx3d_end splits them),
+  // before its vertices' lines are read.
+  const float ylo = fminf(fminf(r->u.tri.y[0], r->u.tri.y[1]), r->u.tri.y[2]);
+  const float yhi = fmaxf(fmaxf(r->u.tri.y[0], r->u.tri.y[1]), r->u.tri.y[2]);
+  const float xlo = fminf(fminf(r->u.tri.x[0], r->u.tri.x[1]), r->u.tri.x[2]);
+  const float xhi = fmaxf(fmaxf(r->u.tri.x[0], r->u.tri.x[1]), r->u.tri.x[2]);
+  if (ylo > (float)c->y1 + 1.0f || yhi < (float)c->y0 || xlo > (float)c->x1 + 1.0f ||
+      xhi < (float)c->x0) {
+    RSTAT(g, drawn)++;
+    return;
+  }
   const unsigned kind = r->color;
   const size_t in_tier = (uintptr_t)r - (uintptr_t)g->trec;
   const size_t i = in_tier < (size_t)g->ntrec * sizeof *r ? in_tier / sizeof *r : (size_t)(r - g->rec);
   const gfx3d_xrec_t *const x = &g->xrec[i];
   const gfx3d_tmesh_t *const m = x->mesh;
-  tex_vert_t *const v = s_tex_verts;
+  tex_vert_t *const v = s_tex_verts[GFX3D_CORE_ID()];
   if (m) {
     const uint16_t *const idx = &m->idx[3u * x->tri];
     const float *const uv = m->uv;
@@ -1701,9 +1733,10 @@ __attribute__((noinline)) GFX3D_TEX_FUNC static void raster_tex_tri(gfx3d_t *g, 
   }
   int lw, lh;
   const uint16_t *const px = tex_level(tx, tex_mip(tx, v), &lw, &lh);
-  g->stats.pixels += tex_tri(t->fb, t->stride, c->x0, c->y0, c->x1, c->y1, &v[0], &v[1], &v[2], px,
+  RSTAT(g, pixels) += tex_tri(t->fb, t->stride, c->x0, c->y0, c->x1, c->y1, s_ref_x0, s_ref_x1,
+                              &v[0], &v[1], &v[2], px,
                              lw, lh, (kind & REC_TEX_BLEND) != 0, t->swap);
-  g->stats.drawn++;
+  RSTAT(g, drawn)++;
 }
 
 // What a sprite's fill keeps at the start of the SRAM a draw call borrows for its vertices
@@ -1722,6 +1755,19 @@ __attribute__((noinline)) GFX3D_TEX_FUNC static void raster_tex_tri(gfx3d_t *g, 
 #define SPR_LENT_BYTES (SPR_PALS_AT + SPR_PALS_BYTES)
 static uint16_t *s_fog_lut;
 static uint32_t s_fog_made;  // bit l: level l's table is made; bit 0: spr_pals_t is set up
+// Each core's runs: the first's after the fog's tables, the second's on its own stack (par_band).
+static disp_run_t *s_runs[2];
+// Both cores may want a table or a palette made at once: one makes it, under this, and sets
+// what says it is made (s_fog_made's bit, the palette's entry) only after it, so that a look
+// without the lock sees either nothing made or all of it.
+static uint32_t s_make_lock;
+__attribute__((always_inline)) static inline void make_lock(void) {
+  while (__atomic_exchange_n(&s_make_lock, 1u, __ATOMIC_ACQUIRE)) {
+  }
+}
+__attribute__((always_inline)) static inline void make_unlock(void) {
+  __atomic_store_n(&s_make_lock, 0u, __ATOMIC_RELEASE);
+}
 
 // Each image's palette for this gfx3d_end, made the first time a sprite of it is drawn from its
 // indices (spr_palette): at[2 * slot] in the target's byte order (the plain blits), at[2 * slot + 1]
@@ -1748,9 +1794,13 @@ int gfx3d_test_idx_by_slot[GFX3D_MAX_IMAGES];
 GFX3D_SPRITE_AUX static const uint16_t *fog_table(const gfx3d_t *g, unsigned level, bool swap) {
   if (!s_fog_lut) return NULL;
   uint16_t *const lut = s_fog_lut + (size_t)(level - 1u) * DISP_FOG_LUT_LEN;
-  if (!(s_fog_made & (1u << level))) {
-    disp_fog_lut(lut, g->fog_color, level, swap);
-    s_fog_made |= 1u << level;
+  if (!(__atomic_load_n(&s_fog_made, __ATOMIC_ACQUIRE) & (1u << level))) {
+    make_lock();
+    if (!(s_fog_made & (1u << level))) {
+      disp_fog_lut(lut, g->fog_color, level, swap);
+      __atomic_fetch_or(&s_fog_made, 1u << level, __ATOMIC_RELEASE);
+    }
+    make_unlock();
   }
   return lut;
 }
@@ -1761,43 +1811,50 @@ GFX3D_SPRITE_AUX static const uint16_t *fog_table(const gfx3d_t *g, unsigned lev
 GFX3D_LOAD_FUNC static const uint16_t *spr_palette_make(gfx3d_t *g, unsigned slot, bool host,
                                                         bool swap) {
   spr_pals_t *const p = (spr_pals_t *)(void *)((uint8_t *)s_fog_lut + SPR_PALS_AT);
+  make_lock();
   if (!(s_fog_made & 1u)) {
     memset(p->at, 0xFF, sizeof p->at);  // SPR_PAL_NONE
     p->used = 0;
-    s_fog_made |= 1u;
+    __atomic_fetch_or(&s_fog_made, 1u, __ATOMIC_RELEASE);
   }
   uint16_t *const at = &p->at[2u * slot + host];
   if (*at == SPR_PAL_NONE) {
-    if (!g->img[slot].ncol && !img_index(g, slot)) return NULL;
+    // Only ever on the first core: gfx3d_end indexes every image before it splits a scene.
+    if (!g->img[slot].ncol && !img_index(g, slot)) {
+      make_unlock();
+      return NULL;
+    }
     const gfx3d_image_t *const im = &g->img[slot];
     const unsigned n = im->ncol;
     if (p->used + 1u + n > sizeof p->pal / sizeof p->pal[0]) {
-      *at = SPR_PAL_FULL;
+      __atomic_store_n(at, (uint16_t)SPR_PAL_FULL, __ATOMIC_RELEASE);
     } else {
       uint16_t *const d = &p->pal[p->used];
       const uint16_t *const src = pal_at(im->px, (size_t)im->w * im->h);
       const unsigned k = pal_find(src, n, im->key);
       d[0] = (uint16_t)(im->key && k < n && src[k] == im->key ? k : 256u);
       for (unsigned i = 0; i < n; i++) d[1u + i] = host ? src[i] : disp_px(src[i], swap);
-      *at = p->used;
+      __atomic_store_n(at, p->used, __ATOMIC_RELEASE);
       p->used = (uint16_t)(p->used + 1u + n);
     }
   }
-  if (*at == SPR_PAL_FULL) {
+  const unsigned made = *at;
+  make_unlock();
+  if (made == SPR_PAL_FULL) {
 #ifdef GFX3D_TEST
     gfx3d_test_idx_no_room++;
 #endif
     return NULL;
   }
-  return &p->pal[*at];
+  return &p->pal[made];
 }
 
 // The same, in line where it is made already: every sprite but the first of its image asks.
 __attribute__((always_inline)) static inline const uint16_t *spr_palette(gfx3d_t *g, unsigned slot,
                                                                          bool host, bool swap) {
-  if (s_fog_made & 1u) {
+  if (__atomic_load_n(&s_fog_made, __ATOMIC_ACQUIRE) & 1u) {
     const spr_pals_t *const p = (const spr_pals_t *)(void *)((uint8_t *)s_fog_lut + SPR_PALS_AT);
-    const unsigned at = p->at[2u * slot + host];
+    const unsigned at = __atomic_load_n(&p->at[2u * slot + host], __ATOMIC_ACQUIRE);
     if (at < SPR_PAL_FULL) return &p->pal[at];
   }
   return spr_palette_make(g, slot, host, swap);
@@ -1812,13 +1869,21 @@ GFX3D_SPRITE_FUNC static void raster_sprite(gfx3d_t *g, const gfx3d_target_t *t,
   int iw, ih;
   uint16_t key;
   if (!t->sprite || !t->sprite(t->ud, r->u.spr.slot, &data, &iw, &ih, &key)) return;
-  const int sx = r->u.spr.sx, sy = r->u.spr.sy, sw = r->u.spr.sw, sh = r->u.spr.sh;
-  if (sx + sw > iw || sy + sh > ih) return;  // the image is smaller than when it was queued
+  const int sw = r->u.spr.sw, sh = r->u.spr.sh;
+  if (r->u.spr.sx + sw > iw || r->u.spr.sy + sh > ih) return;  // the image is smaller than when it was queued
   const int x = r->u.spr.x, y = r->u.spr.y, w = r->u.spr.w, h = r->u.spr.h;
+  // Shrunk, a pixel samples the middle of the k = sw / w texels it stands for rather than
+  // the first: a far sprite of a pixel or two shows its middle, not its corner (most often
+  // the key, so it went out and came back as its size changed), and a shrinking one stays
+  // centred. Every sample stays in the rect, as floor(k / 2) < ceil(k) for k >= 1; grown,
+  // the offset is 0.
+  const int sx = r->u.spr.sx + sw / (2 * w), sy = r->u.spr.sy + sh / (2 * h);
+  RSTAT(g, sprites)++;
+  // The other core's part, when gfx3d_end splits the scene.
+  if (y > c->y1 || y + h <= c->y0 || x > c->x1 || x + w <= c->x0) return;
   const unsigned level = r->u.spr.fog;
   const uint16_t fogc = g->fog_color;
   const uint16_t *const lut = level ? fog_table(g, level, t->swap) : NULL;
-  g->stats.sprites++;
   if (w <= 2 && h <= 2) {
     // Destination (dx, dy) samples source (sx + dx * sw / w, sy + dy * sh / h); with w, h
     // at most 2, dx * sw / w is 0 or sw / 2.
@@ -1840,7 +1905,7 @@ GFX3D_SPRITE_FUNC static void raster_sprite(gfx3d_t *g, const gfx3d_target_t *t,
                     : disp_px(v, t->swap);
       }
     }
-    g->stats.pixels += covered;
+    RSTAT(g, pixels) += covered;
     return;
   }
   // The context's own image, as gfx3d_image_resolve hands it, of at most 256 colours: from its
@@ -1859,15 +1924,15 @@ GFX3D_SPRITE_FUNC static void raster_sprite(gfx3d_t *g, const gfx3d_target_t *t,
       gfx3d_test_idx_by_slot[slot]++;
 #endif
       if (key && h > sh) {  // replayed, as below
-        disp_run_t *const runs = (disp_run_t *)(void *)((uint8_t *)s_fog_lut + FOG_LUT_BYTES);
-        g->stats.pixels += lut ? disp_blit_scaled_rect_idx_lut_runs(t->fb, t->stride, c, x, y, ix, iw,
+        disp_run_t *const runs = s_runs[GFX3D_CORE_ID()];
+        RSTAT(g, pixels) += lut ? disp_blit_scaled_rect_idx_lut_runs(t->fb, t->stride, c, x, y, ix, iw,
                                                                     sx, sy, sw, sh, w, h, kidx,
                                                                     pal + 1, lut, runs, SPR_RUNS)
                                : disp_blit_scaled_rect_idx_runs(t->fb, t->stride, c, x, y, ix, iw, sx,
                                                                 sy, sw, sh, w, h, kidx, pal + 1,
                                                                 runs, SPR_RUNS);
       } else {
-        g->stats.pixels += lut ? disp_blit_scaled_rect_idx_lut(t->fb, t->stride, c, x, y, ix, iw, sx,
+        RSTAT(g, pixels) += lut ? disp_blit_scaled_rect_idx_lut(t->fb, t->stride, c, x, y, ix, iw, sx,
                                                                sy, sw, sh, w, h, kidx, pal + 1, lut)
                                : disp_blit_scaled_rect_idx(t->fb, t->stride, c, x, y, ix, iw, sx, sy,
                                                            sw, sh, w, h, kidx, pal + 1);
@@ -1877,18 +1942,16 @@ GFX3D_SPRITE_FUNC static void raster_sprite(gfx3d_t *g, const gfx3d_target_t *t,
   }
   // A keyed sprite taller on screen than its source part repeats source rows: those replay the
   // row above's runs, kept after the fog's tables (with the tables, so lut is set when level is).
-  disp_run_t *const runs = key && h > sh && s_fog_lut
-                               ? (disp_run_t *)(void *)((uint8_t *)s_fog_lut + FOG_LUT_BYTES)
-                               : NULL;
+  disp_run_t *const runs = key && h > sh && s_fog_lut ? s_runs[GFX3D_CORE_ID()] : NULL;
   if (runs) {
-    g->stats.pixels +=
+    RSTAT(g, pixels) +=
         lut ? disp_blit_scaled_rect_lut_runs(t->fb, t->stride, c, x, y, data, iw, sx, sy, sw, sh, w,
                                              h, key, lut, runs, SPR_RUNS)
             : disp_blit_scaled_rect_keyed(t->fb, t->stride, c, x, y, data, iw, sx, sy, sw, sh, w, h,
                                           key, t->swap, runs, SPR_RUNS);
     return;
   }
-  g->stats.pixels += lut     ? disp_blit_scaled_rect_lut(t->fb, t->stride, c, x, y, data, iw, sx,
+  RSTAT(g, pixels) += lut     ? disp_blit_scaled_rect_lut(t->fb, t->stride, c, x, y, data, iw, sx,
                                                          sy, sw, sh, w, h, key, lut)
                      : level ? disp_blit_scaled_rect_fog(t->fb, t->stride, c, x, y, data, iw, sx,
                                                          sy, sw, sh, w, h, key, t->swap, fogc, level)
@@ -1933,6 +1996,44 @@ __attribute__((noinline)) static void raster_other(gfx3d_t *g, const gfx3d_targe
     raster_sprite(g, t, c, r);
 }
 
+// A sprite record: one with REC_OTHER whose colour is 0, or a mirrored one's mark.
+__attribute__((always_inline)) static inline bool rec_is_sprite(const gfx3d_rec_t *r) {
+  return (r->next & REC_OTHER) && (r->color == 0 || (r->color & REC_SPR_FLIP));
+}
+
+// The most sprites in a row of a bucket that are drawn sorted; a longer row's rest follow in
+// the order they were filed.
+#define SPR_SORT_RUN 48
+
+// A bucket's sprites that follow one another, from record i (a sprite whose next is a sprite),
+// drawn far to near by their own depth rather than in the order they were filed: two that
+// overlap and share a bucket would otherwise swap over, a frame, as the boundary between two
+// buckets passed between them. Sorted stably (insertion), so equal depths keep their order.
+// Returns the record after the row.
+__attribute__((noinline)) GFX3D_TEX_FUNC static uint32_t raster_sprite_run(gfx3d_t *g,
+                                                                           const gfx3d_target_t *t,
+                                                                           const disp_clip_t *c,
+                                                                           uint32_t i) {
+  const gfx3d_rec_t *const rec = g->rec, *const trec = g->trec;
+  const uint32_t ntrec = (uint32_t)g->ntrec;
+  const gfx3d_rec_t *run[SPR_SORT_RUN];
+  int n = 0;
+  while (i != REC_END && n < SPR_SORT_RUN) {
+    const gfx3d_rec_t *const r = i < ntrec ? &trec[i] : &rec[i];
+    if (!rec_is_sprite(r)) break;
+    const float d = r->u.spr.depth;
+    int k = n++;
+    while (k > 0 && run[k - 1]->u.spr.depth < d) {  // nearer ones move after it
+      run[k] = run[k - 1];
+      k--;
+    }
+    run[k] = r;
+    i = r->next & ~REC_OTHER;
+  }
+  for (int k = 0; k < n; k++) raster_other(g, t, c, run[k]);
+  return i;
+}
+
 // Every record, the background bucket then far to near. Only the buckets in use
 // are looked at (of 1025, a frame has a few hundred).
 GFX3D_RAM_FUNC static void raster_scene(gfx3d_t *g, const gfx3d_target_t *t,
@@ -1956,6 +2057,11 @@ GFX3D_RAM_FUNC static void raster_scene(gfx3d_t *g, const gfx3d_target_t *t,
         const gfx3d_rec_t *const r = i < ntrec ? &trec[i] : &rec[i];
         const uint32_t next = r->next;
         if (next & REC_OTHER) {
+          const uint32_t j = next & ~REC_OTHER;
+          if (j != REC_END && rec_is_sprite(r) && rec_is_sprite(j < ntrec ? &trec[j] : &rec[j])) {
+            i = raster_sprite_run(g, t, c, i);
+            continue;
+          }
           raster_other(g, t, c, r);
         } else {
           disp_fill_tri_sorted(fb, stride, cx0, cy0, cx1, cy1, r->u.tri.x[0],
@@ -1968,7 +2074,7 @@ GFX3D_RAM_FUNC static void raster_scene(gfx3d_t *g, const gfx3d_target_t *t,
       }
     }
   }
-  g->stats.drawn += drawn;
+  RSTAT(g, drawn) += drawn;
 }
 
 #ifdef GFX3D_TEST
@@ -1986,6 +2092,7 @@ void gfx3d_test_tex_tri(gfx3d_t *g, const gfx3d_target_t *t, int slot, int level
   int lw, lh;
   const uint16_t *px = tex_level(&g->tex[slot], level, &lw, &lh);
   g->stats.pixels += tex_tri(t->fb, t->stride, t->clip_x0, t->clip_y0, t->clip_x1, t->clip_y1,
+                             t->clip_x0, t->clip_x1,
                              &tv[0], &tv[1], &tv[2], px, lw, lh, blend, t->swap);
   if (info) {
     info->affine = s_tex_test_affine;
@@ -2053,6 +2160,44 @@ __attribute__((noinline)) GFX3D_TEX_FUNC static void fill_custom(const gfx3d_t *
     fill_rect(t, &f, disp_px(g->clear_color, t->swap));
 }
 
+__attribute__((weak)) bool gfx3d_par_post(void (*fn)(void *), void *arg) {
+  (void)fn;
+  (void)arg;
+  return false;
+}
+__attribute__((weak)) bool gfx3d_par_join(void) { return false; }
+__attribute__((weak)) bool gfx3d_par_done(void) { return true; }
+__attribute__((weak)) uint32_t gfx3d_par_now(void) { return 0; }
+static uint32_t s_par_last_us[2];
+static float s_par_last_split;
+// How gfx3d_end uses the cores, frame by frame (gfx3d_par_set_modes): even frames mode [0], odd
+// ones [1]; a frame counts from a scene that is not the mirror's. And what each mode cost.
+static uint8_t s_par_modes[2] = {GFX3D_PAR_COLS, GFX3D_PAR_COLS};
+static uint32_t s_par_frame;
+// by mode: scenes, us, cache accesses, cache hits, the first core's part's us, the second's
+static uint32_t s_par_mode_stats[GFX3D_PAR_MODES][6];
+void gfx3d_par_set_modes(int even, int odd) {
+  s_par_modes[0] = (uint8_t)(even < 0 || even >= GFX3D_PAR_MODES ? GFX3D_PAR_COLS : even);
+  s_par_modes[1] = (uint8_t)(odd < 0 || odd >= GFX3D_PAR_MODES ? GFX3D_PAR_COLS : odd);
+  memset(s_par_mode_stats, 0, sizeof s_par_mode_stats);
+}
+void gfx3d_par_mode_stats(int mode, uint32_t out[6]) {
+  memcpy(out, s_par_mode_stats[mode < 0 || mode >= GFX3D_PAR_MODES ? 0 : mode],
+         sizeof s_par_mode_stats[0]);
+}
+__attribute__((weak)) void gfx3d_par_cache(uint32_t *acc, uint32_t *hit) {
+  *acc = 0;
+  *hit = 0;
+}
+void gfx3d_par_last(uint32_t *us0, uint32_t *us1, float *split) {
+  *us0 = s_par_last_us[0];
+  *us1 = s_par_last_us[1];
+  *split = s_par_last_split;
+}
+#ifdef GFX3D_TEST
+unsigned gfx3d_test_core;
+#endif
+
 __attribute__((weak)) bool gfx3d_stack_call(void *lo, size_t bytes, void (*fn)(void *), void *arg) {
   (void)lo;
   (void)bytes;
@@ -2074,14 +2219,11 @@ typedef struct {
   gfx3d_t *g;
   const gfx3d_target_t *t;
   disp_clip_t c;
+  uint8_t par;  // GFX3D_PAR_*: how the scene is split between the cores
 } gfx3d_end_t;
 
-// gfx3d_end's work, on whichever stack it is given.
-static void end_scene(void *arg) {
-  const gfx3d_end_t *const e = (const gfx3d_end_t *)arg;
-  gfx3d_t *const g = e->g;
-  const gfx3d_target_t *const t = e->t;
-  const disp_clip_t *const c = &e->c;
+// Rows c of the scene: the fill, then every record, as far as they reach into them.
+static void end_rows(gfx3d_t *g, const gfx3d_target_t *t, const disp_clip_t *c) {
   if (g->sky_slot1 || g->sky_limited)
     fill_custom(g, t, c);
   else if (g->nsky > 0)
@@ -2091,13 +2233,108 @@ static void end_scene(void *arg) {
   raster_scene(g, t, c);
 }
 
+// The rows gfx3d_end hands the second core, and how long they took there.
+typedef struct {
+  gfx3d_t *g;
+  const gfx3d_target_t *t;
+  disp_clip_t c;
+  uint32_t us;
+} gfx3d_band_t;
+
+// The second core's: its runs on its own stack, as the first's are in the lent block.
+__attribute__((noinline)) static void band_core1(const gfx3d_band_t *b) {
+  disp_run_t runs[SPR_RUNS];
+  s_runs[1] = runs;
+  end_rows(b->g, b->t, &b->c);
+  s_runs[1] = NULL;
+}
+
+// The rows gfx3d_par_post hands on, on whichever core runs them (gfx3d_par_join runs them on the
+// first if the second has not begun), counting into s_par_stats.
+static void par_band(void *arg) {
+  gfx3d_band_t *const b = (gfx3d_band_t *)arg;
+  const unsigned core = GFX3D_CORE_ID();
+  const uint32_t t0 = gfx3d_par_now();
+  s_stats_to[core] = &s_par_stats;
+  if (core)
+    band_core1(b);
+  else
+    end_rows(b->g, b->t, &b->c);
+  s_stats_to[core] = NULL;
+  b->us = gfx3d_par_now() - t0;
+}
+
+// gfx3d_end's work, on whichever stack it is given. Split, the first core draws the rows (or
+// columns) before par_split and the second the rest, each walking every record and drawing what
+// reaches its part: a pixel is drawn by the same steps as unsplit, but for a textured triangle's
+// colour and texel steps, which each part starts afresh from the triangle's own formula at its
+// edge, as a clip's edge does. Where the split falls follows the time each took: equal, in the
+// end. By columns, both cores meet the same depths, textures and images at the same time, so a
+// line one brings into the shared cache serves the other too; by rows, the upper part is the far
+// one and the lower the near, and each evicts what the other reads.
+static void end_scene(void *arg) {
+  const gfx3d_end_t *const e = (const gfx3d_end_t *)arg;
+  gfx3d_t *const g = e->g;
+  const gfx3d_target_t *const t = e->t;
+  const disp_clip_t *const c = &e->c;
+  if (e->par != GFX3D_PAR_OFF) {
+    const bool cols = e->par != GFX3D_PAR_ROWS;
+    const int lo = cols ? c->x0 : c->y0, hi = cols ? c->x1 : c->y1, n = hi - lo + 1;
+    float *const split = &g->par_split[cols][g->mirror ? 1 : 0];
+    float f = *split;
+    if (!(f >= 0.1f && f <= 0.9f)) f = 0.5f;
+    int at = lo + (int)(f * (float)n + 0.5f);
+    if (at < lo + 1) at = lo + 1;
+    if (at > hi) at = hi;
+    gfx3d_band_t second = {g, t, *c, 0};
+    disp_clip_t first = *c;
+    if (cols) {
+      second.c.x0 = at;
+      first.x1 = at - 1;
+    } else {
+      second.c.y0 = at;
+      first.y1 = at - 1;
+    }
+    memset(&s_par_stats, 0, sizeof s_par_stats);
+    if (gfx3d_par_post(par_band, &second)) {
+      if (e->par == GFX3D_PAR_SERIAL) {
+        const uint32_t t1 = gfx3d_par_now();
+        while (!gfx3d_par_done() && gfx3d_par_now() - t1 < 1000000u) {
+        }
+      }
+      const uint32_t t0 = gfx3d_par_now();
+      end_rows(g, t, &first);
+      const uint32_t us = gfx3d_par_now() - t0;
+      const bool there = gfx3d_par_join();
+      s_par_last_us[0] = us;
+      s_par_last_us[1] = second.us;
+      s_par_last_split = f;
+      g->stats.pixels += s_par_stats.pixels;
+      if (there && us && second.us) {
+        // Each part's time per row (column), and the split that would give them equal times;
+        // halfway there, so that one odd frame moves it little.
+        const float n0 = (float)(at - lo), n1 = (float)(hi + 1 - at);
+        const float a = (float)us / n0, b = (float)second.us / n1;
+        const float even = b / (a + b);
+        f = 0.5f * f + 0.5f * even;
+        *split = f < 0.15f ? 0.15f : f > 0.85f ? 0.85f : f;
+      }
+      return;
+    }
+  }
+  end_rows(g, t, c);
+}
+
 void gfx3d_end(gfx3d_t *g, const gfx3d_target_t *t) {
   gfx3d_end_t e = {g, t,
                    {t->clip_x0 > g->vx ? t->clip_x0 : g->vx,
                     t->clip_y0 > g->vy ? t->clip_y0 : g->vy,
                     t->clip_x1 < g->vx + g->vw - 1 ? t->clip_x1 : g->vx + g->vw - 1,
-                    t->clip_y1 < g->vy + g->vh - 1 ? t->clip_y1 : g->vy + g->vh - 1}};
+                    t->clip_y1 < g->vy + g->vh - 1 ? t->clip_y1 : g->vy + g->vh - 1},
+                   GFX3D_PAR_OFF};
   if (e.c.x1 < e.c.x0 || e.c.y1 < e.c.y0) return;
+  s_ref_x0 = e.c.x0;
+  s_ref_x1 = e.c.x1;
   // The lent SRAM, for this call: the sprite fill's tables, runs and images' palettes at its start
   // (fog_table, spr_pals_t), and at its end the stack the rest runs on, as the app's own stack is
   // PSRAM.
@@ -2105,8 +2342,39 @@ void gfx3d_end(gfx3d_t *g, const gfx3d_target_t *t) {
   uint8_t *const lent = (uint8_t *)gfx3d_sram_scratch(&have);
   s_fog_lut = lent && have >= SPR_LENT_BYTES ? (uint16_t *)(void *)lent : NULL;
   s_fog_made = 0;
+  s_runs[0] = s_fog_lut ? (disp_run_t *)(void *)((uint8_t *)s_fog_lut + FOG_LUT_BYTES) : NULL;
+  // Two cores only where there are no sprites or they are the context's own (the second core
+  // calls nothing of the app's, such as Lua's sprite function), and enough rows to be worth it. Every image indexed first, here: img_index allocates
+  // and frees, which the second core must not, and replaces an image's block, which it may be
+  // reading. Once per image: afterwards ncol says it is done.
+  if (!g->mirror) s_par_frame++;
+  const unsigned mode = s_par_modes[s_par_frame & 1u];
+  const bool may = (!g->has_sprites || !t->sprite || t->sprite == gfx3d_image_resolve) &&
+                   e.c.y1 - e.c.y0 >= 31 && e.c.x1 - e.c.x0 >= 31;
+  e.par = (uint8_t)(may ? mode : GFX3D_PAR_OFF);
+  if (e.par != GFX3D_PAR_OFF && s_fog_lut && t->ud == g)
+    for (int i = 0; i < g->nimg; i++)
+      if (!g->img[i].ncol) (void)img_index(g, (unsigned)i);
+  uint32_t acc0, hit0, acc1, hit1;
+  gfx3d_par_cache(&acc0, &hit0);
+  const uint32_t t0 = gfx3d_par_now();
   if (!(lent && have >= SPR_LENT_BYTES + END_STACK_BYTES &&
         gfx3d_stack_call(lent + have - END_STACK_BYTES, END_STACK_BYTES, end_scene, &e)))
     end_scene(&e);
+  const uint32_t us = gfx3d_par_now() - t0;
+  gfx3d_par_cache(&acc1, &hit1);
+  uint32_t *const ms = s_par_mode_stats[e.par];
+  ms[0]++;
+  ms[1] += us;
+  if (e.par != GFX3D_PAR_OFF) {
+    ms[4] += s_par_last_us[0];
+    ms[5] += s_par_last_us[1];
+  }
+  // Unless something cleared the counters meanwhile (the firmware's xip_stats does).
+  if (acc1 >= acc0 && hit1 >= hit0 && hit1 - hit0 <= acc1 - acc0) {
+    ms[2] += acc1 - acc0;
+    ms[3] += hit1 - hit0;
+  }
   s_fog_lut = NULL;  // the block is the next borrower's: nothing keeps pointing into it
+  s_runs[0] = NULL;
 }

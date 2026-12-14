@@ -1,3 +1,4 @@
+#include "os/gfx3d.h"
 #include "console_gate.h"
 #include "core1_stats.h"
 #include "os/open_session.h"
@@ -27,6 +28,7 @@
 #include "pico/stdlib.h"
 #include "hardware/clocks.h"
 #include "hardware/watchdog.h"
+#include "hardware/structs/xip_ctrl.h"
 #include <string.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -634,6 +636,38 @@ static void dev_command_run(void *arg) {
             printf(" cal%d: %lu MHz div=%lu pass=0x%02lx rxdelay=%d", i,
                    (unsigned long)(f.sys_hz / 1000000u), (unsigned long)f.clkdiv,
                    (unsigned long)f.pass_mask, f.rxdelay);
+        printf("\n");
+    } else if (strncmp(s_cmd_buf, "par modes ", 10) == 0) {
+        // gfx3d_end's split for even and odd frames (0 off, 1 rows, 2 columns), to compare two
+        // in one run; clears the per-mode figures.
+        int a = 2, b = 2;
+        if (sscanf(s_cmd_buf + 10, "%d %d", &a, &b) < 1) b = a;
+        gfx3d_par_set_modes(a, b);
+        xip_ctrl_hw->ctr_acc = 0;  // any write clears; they saturate over a few flights
+        xip_ctrl_hw->ctr_hit = 0;
+        printf("[DEV] Par modes: even=%d odd=%d\n", a, b);
+    } else if (strcmp(s_cmd_buf, "par") == 0) {
+        // gfx3d_end's split between the cores since boot (main.c), its last frame (gfx3d.c), and
+        // what each mode cost since `par modes`: scenes, average us, XIP cache hit rate.
+        uint32_t p[4], u0, u1;
+        float f;
+        gfx3d_par_get_stats(p);
+        gfx3d_par_last(&u0, &u1, &f);
+        printf("[DEV] Par: core1_ran=%lu core0_took=%lu start_us=%lu wait_us=%lu "
+               "last_us0=%lu last_us1=%lu split=%d%%",
+               (unsigned long)p[0], (unsigned long)p[1], (unsigned long)p[2],
+               (unsigned long)p[3], (unsigned long)u0, (unsigned long)u1, (int)(f * 100.0f));
+        for (int m = 0; m < GFX3D_PAR_MODES; m++) {
+            uint32_t ms[6];
+            gfx3d_par_mode_stats(m, ms);
+            printf(" m%d=%lu/%luus/hit%lu.%lu%%/acc%lu", m, (unsigned long)ms[0],
+                   (unsigned long)(ms[0] ? ms[1] / ms[0] : 0),
+                   (unsigned long)(ms[2] ? (uint64_t)ms[3] * 1000u / ms[2] / 10u : 0),
+                   (unsigned long)(ms[2] ? (uint64_t)ms[3] * 1000u / ms[2] % 10u : 0),
+                   (unsigned long)(ms[0] ? ms[2] / ms[0] : 0));
+            printf("/c0_%luus/c1_%luus", (unsigned long)(ms[0] ? ms[4] / ms[0] : 0),
+                   (unsigned long)(ms[0] ? ms[5] / ms[0] : 0));
+        }
         printf("\n");
     } else if (strcmp(s_cmd_buf, "ver") == 0) {
         printf("[DEV] PicoDeck build %s %s\n", __DATE__, __TIME__);

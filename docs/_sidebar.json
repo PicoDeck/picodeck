@@ -37,6 +37,10 @@
       {
         "label": "Writing Fast Apps",
         "page": "Writing-Fast-Apps.md"
+      },
+      {
+        "label": "3D Performance on the RP2350",
+        "page": "3D-Performance.md"
       }
     ]
   },

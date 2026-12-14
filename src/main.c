@@ -69,6 +69,7 @@ void runtime_init_per_core_install_stack_guard(void *stack_bottom) {
 // native app or the Lua VM. NULL when no app runtime is on the PSP. Used to
 // bound PSP overflow checks and to name the stack in the crash record.
 #include "os/app_stack.h"
+#include "os/gfx3d.h"  // gfx3d_par_post: core 1 draws half a scene
 #include "os/splash.h"
 #include "tusb.h"
 
@@ -1935,6 +1936,79 @@ static void core1_pause_wait(void) {
   __dmb(); // ensure resumed state visible to Core 0
 }
 
+// gfx3d_end's second core (gfx3d.h's gfx3d_par_post): the rows of a scene core 0 hands over, one
+// job at a time. Core 1 takes it at the top of its loop, so it waits at most for the tick in
+// hand; core 0, at gfx3d_par_join, takes it back if core 1 has not (busy, or paused). Whoever
+// takes it moves POSTED to TAKEN with an exclusive store, so it runs once. No tick runs while
+// core 1 draws (a 320 x 160 half of Meander's heaviest scene is about 40 ms): the audio ring
+// holds 4096 frames, 93 ms at 44.1 kHz, which is what the pollers would have topped up.
+enum { PAR_IDLE, PAR_POSTED, PAR_TAKEN, PAR_DONE };
+static _Atomic uint32_t s_par_state = PAR_IDLE;
+static void (*s_par_fn)(void *);
+static void *s_par_arg;
+// For the `par` dev command: jobs core 1 ran and core 0 took back, the microseconds from a post
+// to core 1 taking it, and core 0's wait in gfx3d_par_join for core 1 to finish.
+static uint32_t s_par_posted_at;
+static volatile uint32_t s_par_ran1, s_par_took0, s_par_start_us, s_par_wait_us;
+
+void gfx3d_par_get_stats(uint32_t out[4]) {
+  out[0] = s_par_ran1;
+  out[1] = s_par_took0;
+  out[2] = s_par_start_us;
+  out[3] = s_par_wait_us;
+}
+
+static bool par_take(void) {
+  uint32_t want = PAR_POSTED;
+  return atomic_compare_exchange_strong(&s_par_state, &want, PAR_TAKEN);
+}
+
+bool gfx3d_par_post(void (*fn)(void *), void *arg) {
+  if (atomic_load(&g_core1_pause) || atomic_load(&g_core1_paused))
+    return false;
+  s_par_fn = fn;
+  s_par_arg = arg;
+  s_par_posted_at = time_us_32();
+  atomic_store(&s_par_state, PAR_POSTED);  // after fn and arg (seq_cst)
+  multicore_doorbell_set_other_core(WIFI_IPC_DOORBELL);  // out of its WFI now
+  return true;
+}
+
+bool gfx3d_par_join(void) {
+  if (par_take()) {
+    s_par_took0++;
+    s_par_fn(s_par_arg);
+    atomic_store(&s_par_state, PAR_IDLE);
+    return false;
+  }
+  const uint32_t t0 = time_us_32();
+  while (atomic_load(&s_par_state) != PAR_DONE)
+    __wfe();  // core 1 SEVs when done; a SEV before the WFE is latched
+  s_par_wait_us += time_us_32() - t0;
+  s_par_ran1++;
+  atomic_store(&s_par_state, PAR_IDLE);
+  return true;
+}
+
+bool gfx3d_par_done(void) { return atomic_load(&s_par_state) == PAR_DONE; }
+
+uint32_t gfx3d_par_now(void) { return time_us_32(); }
+
+// XIP_CTRL's cache counters (free-running; gfx3d_end reads them before and after).
+void gfx3d_par_cache(uint32_t *acc, uint32_t *hit) {
+  *acc = xip_ctrl_hw->ctr_acc;
+  *hit = xip_ctrl_hw->ctr_hit;
+}
+
+static inline void core1_par_run(void) {
+  if (atomic_load(&s_par_state) == PAR_POSTED && par_take()) {
+    s_par_start_us += time_us_32() - s_par_posted_at;
+    s_par_fn(s_par_arg);
+    atomic_store(&s_par_state, PAR_DONE);
+    __sev();
+  }
+}
+
 static void __no_inline_not_in_flash_func(core1_loop)(void) {
   uint32_t quiet = 0;
   for (;;) {
@@ -1942,6 +2016,7 @@ static void __no_inline_not_in_flash_func(core1_loop)(void) {
       core1_pause_wait();
       continue;
     }
+    core1_par_run();
     if (s_core1_tick_pending) {
       s_core1_tick_pending = false;
       if (++quiet < CORE1_FULL_TICK_EVERY && core1_tick_idle()) {
@@ -1957,7 +2032,8 @@ static void __no_inline_not_in_flash_func(core1_loop)(void) {
     // otherwise sleep until the next timer interrupt and be counted as missed.
     // WFI still wakes on a pending interrupt with PRIMASK set.
     uint32_t save = save_and_disable_interrupts();
-    if (!s_core1_tick_pending && !atomic_load(&g_core1_pause))
+    if (!s_core1_tick_pending && !atomic_load(&g_core1_pause) &&
+        atomic_load(&s_par_state) != PAR_POSTED)
       __wfi();
     restore_interrupts(save);
   }

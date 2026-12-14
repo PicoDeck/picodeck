@@ -304,6 +304,7 @@ In the simulator, send the same words through the [`dev_command`](#driving-it-fr
 | `stack` | Stack peaks | yes | no |
 | `psram [full]`, `mp3stats` | PSRAM test; MP3 counts | yes | no (`get_heap_info`, `get_mp3_stats`) |
 | `qpsram`, `qpsram fast on\|off` | The main PSRAM's timing; arms or disarms its opt-in 100 MHz | yes | no |
+| `par`, `par modes <even> [odd]` | gfx3d_end's split between the cores: what it cost, and which split (0 one core, 1 rows, 2 columns, 3 columns one after the other) | yes | no |
 | `alarmpool`, `kbdstat`, `netstat`, `xipstat`, `splash`, `lognoise`, `mp3bench`, `prof` | Firmware diagnostics | yes | no |
 
 While an app runs: `reboot` and `reboot-flash` act at once (no teardown); `reboot-ota` is dropped; `usb` waits for the launcher. Exit to the launcher before flashing. `get`, `put`, `screenshot` and the base64 forms share the port with the log, so each ends with a checksum to check against, and other log lines are dropped during a transfer and counted when it ends. On the device, a native app that never calls `sys->poll()` does not see commands until the launcher.

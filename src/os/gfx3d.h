@@ -290,6 +290,9 @@ void gfx3d_test_tex_tri(gfx3d_t *g, const gfx3d_target_t *t, int slot, int level
 // counts the first by image slot.
 extern int gfx3d_test_idx_sprites, gfx3d_test_idx_no_room;
 extern int gfx3d_test_idx_by_slot[GFX3D_MAX_IMAGES];
+// The core gfx3d.c's raster takes itself to be on (its per-core state): a test that splits a
+// scene (gfx3d_par_post) sets it to 1 while it runs the second core's rows.
+extern unsigned gfx3d_test_core;
 // The allocator a test may give gfx3d.c (GFX3D_MALLOC=gfx3d_test_malloc), defined by the test.
 void *gfx3d_test_malloc(size_t bytes);
 #endif
@@ -308,6 +311,36 @@ void *gfx3d_sram_scratch(size_t *bytes);
 // raster this way. Weak in gfx3d.c (false); the firmware moves the app's PSP there
 // (app_stack_call_lent), so a target's sprite function must return (no longjmp out of it).
 bool gfx3d_stack_call(void *lo, size_t bytes, void (*fn)(void *), void *arg);
+// The second core, for gfx3d_end to split a scene's rows with: gfx3d_par_post hands fn(arg) to
+// it and says whether it may run there (false: it will not, and nothing was posted). Then
+// gfx3d_par_join returns once fn has run: there (true), or here, now, if that core had not begun
+// it (false). fn draws into SRAM and PSRAM only, and calls nothing of the app's: gfx3d_end splits
+// only a scene with no sprites, or whose target fills them with gfx3d_image_resolve. gfx3d_par_now is a clock in
+// microseconds, for the split's balance (0: none, and the rows split evenly). Weak in gfx3d.c
+// (no second core); the firmware's core 1 runs the rows between its ticks (main.c).
+bool gfx3d_par_post(void (*fn)(void *), void *arg);
+bool gfx3d_par_join(void);
+// Whether the job posted has finished there (for GFX3D_PAR_SERIAL; weak in gfx3d.c, true).
+bool gfx3d_par_done(void);
+uint32_t gfx3d_par_now(void);
+// The last split's times on each core (us) and where it fell; and, the firmware's, the jobs core 1
+// ran and core 0 took back, and the microseconds spent waiting for core 1 to start and to finish.
+void gfx3d_par_last(uint32_t *us0, uint32_t *us1, float *split);
+// How gfx3d_end splits a scene: not, by rows, by columns (the default). gfx3d_par_set_modes
+// sets even frames' and odd frames' (to compare two) and clears what gfx3d_par_mode_stats
+// gives for each mode: scenes, microseconds, and the XIP cache's accesses and hits during
+// them (gfx3d_par_cache: weak in gfx3d.c, 0; the firmware's reads XIP_CTRL's counters).
+#define GFX3D_PAR_OFF 0
+#define GFX3D_PAR_ROWS 1
+#define GFX3D_PAR_COLS 2
+// Measurement only: by columns, but the second core's part first and then the first's, one after
+// the other, so that each part's time is its own with the other core idle.
+#define GFX3D_PAR_SERIAL 3
+#define GFX3D_PAR_MODES 4
+void gfx3d_par_set_modes(int even, int odd);
+void gfx3d_par_mode_stats(int mode, uint32_t out[6]);
+void gfx3d_par_cache(uint32_t *acc, uint32_t *hit);
+void gfx3d_par_get_stats(uint32_t out[4]);
 // Fast memory for a whole scene, from gfx3d_begin to the next one, or NULL: a
 // scene's bitmap, buckets and first records, 4-byte aligned. Weak in gfx3d.c
 // (none); the firmware lends the MP3 decoder's SRAM until an MP3 session starts.

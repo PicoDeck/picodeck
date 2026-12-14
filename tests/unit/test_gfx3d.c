@@ -57,6 +57,37 @@ bool gfx3d_stack_call(void *lo, size_t bytes, void (*fn)(void *), void *arg) {
   return true;
 }
 
+// gfx3d_end's second core (gfx3d_par_post, weak in gfx3d.c): declined unless a test takes it.
+// Taken, gfx3d_par_join runs the posted rows as core 1 (gfx3d_test_core), after the first
+// core's, as the host has one; or, s_par_local, as the first core would had the second not
+// begun them. gfx3d_par_now counts in steps of s_par_step: 0 keeps the split even.
+static bool copy_resolve(void *ud, int slot, const uint16_t **data, int *w, int *h, uint16_t *key);
+static void copies_free(void);
+static bool s_par_take, s_par_local;
+static int s_par_posts, s_par_joins;
+static void (*s_par_fn)(void *);
+static void *s_par_arg;
+static uint32_t s_par_clock, s_par_step;
+bool gfx3d_par_post(void (*fn)(void *), void *arg) {
+  s_par_posts++;
+  if (!s_par_take) return false;
+  s_par_fn = fn;
+  s_par_arg = arg;
+  return true;
+}
+bool gfx3d_par_join(void) {
+  s_par_joins++;
+  if (s_par_local) {
+    s_par_fn(s_par_arg);
+    return false;
+  }
+  gfx3d_test_core = 1;
+  s_par_fn(s_par_arg);
+  gfx3d_test_core = 0;
+  return true;
+}
+uint32_t gfx3d_par_now(void) { return s_par_clock += s_par_step; }
+
 // The scene's lent SRAM (gfx3d_sram_tier, weak in gfx3d.c): off unless a test
 // sets it. Exactly the size asked for, so ASan sees a write past its end.
 static char *s_tier;
@@ -2776,19 +2807,20 @@ static void test_tmesh_mip_selection(void) {
   struct {
     float ratio;
     int level;
-  } const sides[] = {{0.5f, 0}, {2.80f, 0}, {2.86f, 1}, {5.60f, 1}, {5.72f, 2}, {11.2f, 2},
-                     {11.4f, 3}, {22.4f, 3}, {22.8f, 4}, {1000.0f, 4}};
+  } const sides[] = {{0.5f, 0}, {1.39f, 0}, {1.43f, 1}, {2.79f, 1}, {2.85f, 2}, {5.60f, 2},
+                     {5.70f, 3}, {11.2f, 3}, {11.4f, 4}, {1000.0f, 4}};
   for (size_t i = 0; i < sizeof sides / sizeof sides[0]; i++)
     CHECK_EQ_U32(tm_mip_probe(g, five, 40.0f, -10.0f, sides[i].ratio * 40.0f / 64.0f),
                  want[sides[i].level]);
 
-  // The same square, close then further away: close is level 0, far the last.
+  // The same square, close then further away: close is level 0, far the last. At depth z it
+  // has 32 z / FOCAL texels a pixel: 1.15 at 10, then 2.3, 4.6, 9.2 and 17.3.
   const float s = 1.0f;
   CHECK_EQ_U32(tm_mip_probe(g, five, 2.0f * s * FOCAL / 10.0f, -10.0f, 1), want[0]);
-  CHECK_EQ_U32(tm_mip_probe(g, five, 2.0f * s * FOCAL / 40.0f, -40.0f, 1), want[1]);
-  CHECK_EQ_U32(tm_mip_probe(g, five, 2.0f * s * FOCAL / 80.0f, -80.0f, 1), want[2]);
-  CHECK_EQ_U32(tm_mip_probe(g, five, 2.0f * s * FOCAL / 150.0f, -150.0f, 1), want[3]);
-  CHECK_EQ_U32(tm_mip_probe(g, five, 2.0f * s * FOCAL / 320.0f, -320.0f, 1), want[4]);
+  CHECK_EQ_U32(tm_mip_probe(g, five, 2.0f * s * FOCAL / 20.0f, -20.0f, 1), want[1]);
+  CHECK_EQ_U32(tm_mip_probe(g, five, 2.0f * s * FOCAL / 40.0f, -40.0f, 1), want[2]);
+  CHECK_EQ_U32(tm_mip_probe(g, five, 2.0f * s * FOCAL / 80.0f, -80.0f, 1), want[3]);
+  CHECK_EQ_U32(tm_mip_probe(g, five, 2.0f * s * FOCAL / 150.0f, -150.0f, 1), want[4]);
 
   // Clamped to the texture's last: two levels, one level.
   const int two = tm_mip_tex(g, 6, 6, 2), one = tm_mip_tex(g, 6, 6, 1);
@@ -2798,8 +2830,8 @@ static void test_tmesh_mip_selection(void) {
   // Not square: 64 x 16. Along the diagonal that is hypot(64, 16) rep texels over
   // w * sqrt(2) pixels, so 1.1662 rep at w = 40.
   const int wide = tm_mip_tex(g, 6, 4, 5);
-  CHECK_EQ_U32(tm_mip_probe(g, wide, 40.0f, -10.0f, 2.80f / 1.1662f), want[0]);
-  CHECK_EQ_U32(tm_mip_probe(g, wide, 40.0f, -10.0f, 2.86f / 1.1662f), want[1]);
+  CHECK_EQ_U32(tm_mip_probe(g, wide, 40.0f, -10.0f, 1.39f / 1.1662f), want[0]);
+  CHECK_EQ_U32(tm_mip_probe(g, wide, 40.0f, -10.0f, 1.43f / 1.1662f), want[1]);
 
   // Only the longest edge counts. Long and flat, its long edge has 32 texels over 200
   // pixels, while the two short ones have about 640 over 100.
@@ -3185,7 +3217,7 @@ static void test_tmesh_bad_values_stay_safe(void) {
 }
 
 // The whole pipeline's bytes, pinned. test_gfx3d_tex_m33 draws the same scene on the M33.
-#define TMESH_SCENE_CRC 0x706a27f7u
+#define TMESH_SCENE_CRC 0xe7a795e1u
 
 static void test_tmesh_scene_crc(void) {
   static uint16_t fb[TEX_SCENE_W * TEX_SCENE_H], swapped[TEX_SCENE_W * TEX_SCENE_H];
@@ -3203,7 +3235,7 @@ static void test_tmesh_scene_crc(void) {
   CHECK_EQ_INT(differ, 0);
 }
 
-#define REFLECT_SCENE_CRC 0x0f9f8989u
+#define REFLECT_SCENE_CRC 0x7e1dde72u
 
 static void test_reflection_scene_crc(void) {
   static uint16_t fb[TEX_SCENE_W * TEX_SCENE_H], swapped[TEX_SCENE_W * TEX_SCENE_H];
@@ -3379,7 +3411,9 @@ static void test_sprites_wild_positions(void) {
 }
 
 // With sprite fog off, whatever the scene's fog, a sprite is what disp_blit_scaled_rect makes
-// of its projected rectangle: 1 and 2 px (the tiny path), then 6 and 30.
+// of its projected rectangle: 1 and 2 px (the tiny path), then 6 and 30. Shrunk, its source
+// rect starts half a pixel's texels in (sw / (2 * w)), so that each pixel samples the middle
+// of what it stands for.
 static void test_sprite_fog_off_identical(void) {
   static uint16_t got[W * H], want[W * H];
   uint16_t a[64], b[15];
@@ -3412,12 +3446,14 @@ static void test_sprite_fog_off_identical(void) {
         const int iw = (int)(w + 0.5f), ih = (int)(h + 0.5f);
         const int ix = (int)floorf(sx - 0.5f * w + 0.5f), iy = (int)floorf(sy - 0.5f * h + 0.5f);
         if (iw < 1 || ih < 1) continue;
+        const int sw = j == 1 ? 3 : j == 0 ? 6 : 8, sh = j == 1 ? 5 : sw;
+        const int ox = sw / (2 * iw), oy = sh / (2 * ih);
         if (j == 0)
-          disp_blit_scaled_rect(want, W, &c, ix, iy, a, 8, 1, 1, 6, 6, iw, ih, MAGENTA, false);
+          disp_blit_scaled_rect(want, W, &c, ix, iy, a, 8, 1 + ox, 1 + oy, 6, 6, iw, ih, MAGENTA, false);
         else if (j == 1)
-          disp_blit_scaled_rect(want, W, &c, ix, iy, b, 3, 0, 0, 3, 5, iw, ih, 0, false);
+          disp_blit_scaled_rect(want, W, &c, ix, iy, b, 3, ox, oy, 3, 5, iw, ih, 0, false);
         else
-          disp_blit_scaled_rect(want, W, &c, ix, iy, a, 8, 0, 0, 8, 8, iw, ih, MAGENTA, false);
+          disp_blit_scaled_rect(want, W, &c, ix, iy, a, 8, ox, oy, 8, 8, iw, ih, MAGENTA, false);
       }
       CHECK(memcmp(got, want, sizeof got) == 0);
     }
@@ -3576,6 +3612,130 @@ static void test_end_stack_changes_nothing(void) {
   s_stack_take = false;
   gfx3d_mesh_free(m);
   gfx3d_free(g);
+}
+
+// gfx3d_end split between the cores (gfx3d_par_post): the same pixels and stats as one core for
+// flat triangles, sprites (fogged, magnified and so replayed, indexed, mirrored), skies and
+// fills, with the lent block and its stack or without; the second core's rows run there or, not
+// begun, on the first. Textured triangles start their colour and texel steps afresh at the
+// split's row, as at a clip's edge (test_par_split_textured). A scene with sprites whose target's
+// sprite function is the app's own, not gfx3d_image_resolve, is never split.
+static void test_par_split(void) {
+  enum { N = 300 };
+  static gfx3d_sprite_t sp[N];
+  static uint16_t want[W * H], got[W * H];
+  spr_make(sp, N);
+  gfx3d_t *g = gfx3d_new(W, H);
+  spr_images(g);
+  gfx3d_mesh_t *m = gfx3d_mesh_alloc(4, 2);
+  const float q[12] = {-3, -1, -8, 3, -1, -8, 3, 2, -12, -3, 2, -12};
+  memcpy(m->xyz, q, sizeof q);
+  const uint16_t idx[6] = {0, 1, 2, 0, 2, 3};
+  memcpy(m->idx, idx, sizeof idx);
+  m->color[0] = 0xF800;
+  m->color[1] = 0x07E0;
+  CHECK(gfx3d_mesh_finish(m) == NULL);
+  const float bands[2] = {-0.2f, 0.3f};
+  const uint16_t cols[2] = {0x001F, 0x8410};
+  CHECK(gfx3d_set_sky(g, bands, cols, 2));
+  gfx3d_set_fog(g, true, 3, 70, 0x4A69);
+  const float cam[3] = {0.5f, 1.0f, 3.0f}, id[9] = {1, 0, 0, 0, 1, 0, 0, 0, 1};
+  gfx3d_set_camera(g, cam, 0.15f, -0.05f, 0.0f);
+  const size_t sizes[3] = {0, SPR_LENT + 2048, sizeof s_lent};
+  for (int pass = 0; pass < 16; pass++)
+    for (int k = 0; k < 3; k++)
+      for (int split = 0; split < 3; split++) {
+        gfx3d_par_set_modes(pass & 8 ? GFX3D_PAR_ROWS : GFX3D_PAR_COLS,
+                            pass & 8 ? GFX3D_PAR_ROWS : GFX3D_PAR_COLS);
+        gfx3d_set_sprite_fog(g, (pass & 2) != 0);
+        gfx3d_set_mirror(g, (pass & 4) != 0, 0.5f);
+        s_lent_bytes = sizes[k];
+        s_stack_take = k != 0;
+        s_par_take = split != 0;
+        s_par_local = split == 2;
+        gfx3d_target_t t = spr_target(g, split ? got : want);
+        t.swap = (pass & 1) != 0;
+        gfx3d_begin(g, false, 0);
+        gfx3d_draw(g, m, id, ORIGIN, 1, 0, false);
+        CHECK(gfx3d_draw_sprites(g, sp, N, 0.25f) > 100);
+        s_par_posts = s_par_joins = 0;
+        gfx3d_end(g, &t);
+        static gfx3d_stats_t one;
+        if (!split) one = *gfx3d_get_stats(g);
+        else {
+          const gfx3d_stats_t *const st = gfx3d_get_stats(g);
+          CHECK_EQ_INT(s_par_posts, 1);
+          CHECK_EQ_INT(s_par_joins, 1);
+          CHECK_EQ_INT(st->drawn, one.drawn);
+          CHECK_EQ_INT(st->sprites, one.sprites);
+          CHECK_EQ_INT(st->pixels, one.pixels);
+          CHECK(memcmp(want, got, sizeof want) == 0);
+        }
+      }
+  // A target whose sprites are not the context's own is never split.
+  s_par_take = true;
+  s_par_posts = 0;
+  gfx3d_target_t t = spr_target(g, got);
+  t.ud = NULL;
+  t.sprite = NULL;
+  gfx3d_begin(g, false, 0);
+  gfx3d_end(g, &t);
+  CHECK_EQ_INT(s_par_posts, 1);  // no sprite function: nothing of the app's to call
+  t.sprite = copy_resolve;
+  t.ud = g;
+  s_par_posts = 0;
+  gfx3d_begin(g, false, 0);
+  gfx3d_draw(g, m, id, ORIGIN, 1, 0, false);
+  gfx3d_end(g, &t);
+  CHECK_EQ_INT(s_par_posts, 1);  // no sprites: the function is never called
+  s_par_posts = 0;
+  gfx3d_begin(g, false, 0);
+  CHECK(gfx3d_draw_sprites(g, sp, N, 0.25f) > 0);
+  gfx3d_end(g, &t);
+  CHECK_EQ_INT(s_par_posts, 0);
+  s_par_posts = 0;
+  gfx3d_begin(g, false, 0);
+  const float at[3] = {0.0f, 0.0f, -10.0f};
+  CHECK(gfx3d_draw_sprite(g, 0, at, 1.0f, 0, 0, 8, 8, 0));
+  gfx3d_end(g, &t);
+  CHECK_EQ_INT(s_par_posts, 0);
+  copies_free();
+  s_par_step = 0;
+  s_par_take = false;
+  s_lent_bytes = 0;
+  s_stack_take = false;
+  gfx3d_mesh_free(m);
+  gfx3d_free(g);
+}
+
+// The textured scenes split, by rows and by columns: the same stats and the same pixels. A
+// span the split cuts keeps the scene's stretches (tex_cut_span), so a column split is exact; a
+// row split starts a triangle's steps afresh at its row, which could move a pixel's colour or
+// texel by a step, and here none moves.
+static void test_par_split_textured(void) {
+  static uint16_t want[TEX_SCENE_W * TEX_SCENE_H], got[TEX_SCENE_W * TEX_SCENE_H];
+  static uint16_t texels[5461];
+  for (int scene = 0; scene < 2; scene++)
+    for (int local = 0; local < 4; local++) {
+      gfx3d_par_set_modes(local & 2 ? GFX3D_PAR_ROWS : GFX3D_PAR_COLS,
+                          local & 2 ? GFX3D_PAR_ROWS : GFX3D_PAR_COLS);
+      s_par_take = false;
+      const gfx3d_stats_t a = scene ? tex_scene_reflection(want, true, texels)
+                                    : tex_scene_pipeline(want, true, texels);
+      s_par_take = true;
+      s_par_local = (local & 1) != 0;
+      s_par_posts = 0;
+      const gfx3d_stats_t b = scene ? tex_scene_reflection(got, true, texels)
+                                    : tex_scene_pipeline(got, true, texels);
+      CHECK(s_par_posts >= 1);
+      CHECK_EQ_INT(b.drawn, a.drawn);
+      CHECK_EQ_INT(b.sprites, a.sprites);
+      CHECK_EQ_INT(b.pixels, a.pixels);
+      int differ = 0;
+      for (int i = 0; i < TEX_SCENE_W * TEX_SCENE_H; i++) differ += want[i] != got[i];
+      CHECK_EQ_INT(differ, 0);
+    }
+  s_par_take = s_par_local = false;
 }
 
 // A target whose sprite function hands a copy of each image's RGB565 pixels: what it draws
@@ -3743,29 +3903,34 @@ static void test_sprite_tiny_fast_path(void) {
   CHECK_EQ_INT(gfx3d_image_add(g, 4, 4, MAGENTA, keyed), 1);
   const float z = -20.0f, p[3] = {0, 0, z};
   gfx3d_target_t t = spr_target(g, fb);
-  // 1 x 1: the source rect's first texel, which here is the key.
+  // 1 x 1: the source rect's middle texel, (2, 2), not its first, which here is the key.
   gfx3d_begin(g, true, BG);
   CHECK(gfx3d_draw_sprite(g, 0, p, world_of_px(1, z), 0, 0, 4, 4, 0));
   gfx3d_end(g, &t);
-  CHECK_EQ_INT(fb[160 * W + 160], BG);
+  CHECK_EQ_INT(fb[160 * W + 160], img[10]);
   CHECK_EQ_INT(gfx3d_get_stats(g)->sprites, 1);
   CHECK_EQ_INT(gfx3d_get_stats(g)->pixels, 1);
-  // 1 x 1 of the part whose first texel is opaque.
-  gfx3d_begin(g, true, BG);
-  CHECK(gfx3d_draw_sprite(g, 0, p, world_of_px(1, z), 1, 0, 3, 4, 0));
-  gfx3d_end(g, &t);
-  CHECK_EQ_INT(fb[160 * W + 160], img[1]);
   int lit = 0;
   for (int i = 0; i < W * H; i++) lit += fb[i] != BG;
   CHECK_EQ_INT(lit, 1);
-  // 2 x 2, at (159..160, 159..160): the four texels the blitter samples.
+  // 1 x 1 of a part whose middle is the key: nothing.
+  gfx3d_begin(g, true, BG);
+  CHECK(gfx3d_draw_sprite(g, 0, p, world_of_px(1, z), 0, 0, 1, 1, 0));
+  gfx3d_end(g, &t);
+  CHECK_EQ_INT(fb[160 * W + 160], BG);
+  // 1 x 1 of the part (1, 0, 3, 4): its middle, (1 + 1, 2).
+  gfx3d_begin(g, true, BG);
+  CHECK(gfx3d_draw_sprite(g, 0, p, world_of_px(1, z), 1, 0, 3, 4, 0));
+  gfx3d_end(g, &t);
+  CHECK_EQ_INT(fb[160 * W + 160], img[10]);
+  // 2 x 2, at (159..160, 159..160): the middles of the four 2 x 2 quarters, (1, 1) to (3, 3).
   gfx3d_begin(g, true, BG);
   CHECK(gfx3d_draw_sprite(g, 0, p, world_of_px(2, z), 0, 0, 4, 4, 0));
   gfx3d_end(g, &t);
-  CHECK_EQ_INT(fb[159 * W + 159], BG);  // texel (0,0) is the key
-  CHECK_EQ_INT(fb[159 * W + 160], img[2]);
-  CHECK_EQ_INT(fb[160 * W + 159], img[8]);
-  CHECK_EQ_INT(fb[160 * W + 160], img[10]);
+  CHECK_EQ_INT(fb[159 * W + 159], img[5]);
+  CHECK_EQ_INT(fb[159 * W + 160], img[7]);
+  CHECK_EQ_INT(fb[160 * W + 159], img[13]);
+  CHECK_EQ_INT(fb[160 * W + 160], img[15]);
   CHECK_EQ_INT(gfx3d_get_stats(g)->pixels, 4);
   // An all-key image draws nothing at either size.
   for (int px2 = 1; px2 <= 2; px2++) {
@@ -4981,6 +5146,8 @@ int main(void) {
   test_sprite_fog_tables_change_nothing();
   test_end_stack_changes_nothing();
   test_sprite_indexed_images_change_nothing();
+  test_par_split();
+  test_par_split_textured();
   test_sprite_index_alloc_failure();
   test_sprite_tiny_fast_path();
   test_sky_image_scrolls_with_yaw();

@@ -39,8 +39,14 @@ typedef struct {
 
 #define TEX_SUB 8  // pixels between re-aims of a span: of the uv, of the colour
 
-// The texels per pixel along a triangle's longest edge at which it leaves mip level 0.
-#define TEX_MIP_RATIO 2.83f
+// The texels per pixel along a triangle's longest edge at which it leaves mip level 0: about
+// one texel a pixel, sqrt(2) at most. It was 2.83, which left far ground sampling every
+// second or third texel, a different one each frame as the camera moved: it shimmered
+// (Meander's valley: a third fewer pixels that change for one frame and change back), and
+// read more texels, so more lines of PSRAM, for each pixel drawn.
+#ifndef TEX_MIP_RATIO
+#define TEX_MIP_RATIO 1.41f
+#endif
 
 // Affine needs both of these. 1/z varies across the triangle by less than this ratio:
 #define TEX_AFFINE_RATIO 1.2f
@@ -114,9 +120,29 @@ typedef struct {
   int stride, ya, yb, xref;
   float x0, y0, x1, y1, x2, y2;
   float flo, fhi;  // the clip's x range: first column, one past the last
+  float rlo, rhi;  // the scene's (rx0, rx1 + 1): where the clip is part of it, a span cut
+  bool cut;        // by the clip's edge keeps the scene's stretches (tex_cut_span)
+  bool blend, swap;
 } tex_state_t;
 
-static tex_state_t s_tex;
+// Which core runs this: gfx3d_end may split a scene's rows between the RP2350's two cores
+// (gfx3d_par_post), and each then has its own state. SIO's CPUID on the device; in the unit
+// tests, gfx3d_test_core (a test runs the second core's rows as core 1, after the first's);
+// anywhere else, 0.
+#ifndef GFX3D_CORE_ID
+#if defined(PICO_ON_DEVICE) && PICO_ON_DEVICE
+#define GFX3D_CORE_ID() (*(const volatile uint32_t *)0xd0000000u & 1u)  // SIO CPUID
+#elif defined(GFX3D_TEST)
+extern unsigned gfx3d_test_core;
+#define GFX3D_CORE_ID() (gfx3d_test_core & 1u)
+#else
+#define GFX3D_CORE_ID() 0u
+#endif
+#endif
+static tex_state_t s_tex_cores[2];
+// This core's: functions take its address once (tex_state_t *st = &s_tex), as reading the core
+// costs a load from SIO each time.
+#define s_tex (s_tex_cores[GFX3D_CORE_ID()])
 
 // ── The pixel loop ──────────────────────────────────────────────────────────
 
@@ -234,21 +260,22 @@ __attribute__((always_inline)) static inline int32_t tex_pack_rg(uint32_t r, uin
 __attribute__((always_inline)) static inline void tex_span_affine(uint16_t *d, int n,
                                                                   const bool blend,
                                                                   const bool swap) {
-  const uint16_t *const tex = s_tex.tex;
-  const uint32_t su = s_tex.su, sv = s_tex.sv, duv = s_tex.duv;
-  uint32_t uv = s_tex.uv;
+  tex_state_t *const st = &s_tex;
+  const uint16_t *const tex = st->tex;
+  const uint32_t su = st->su, sv = st->sv, duv = st->duv;
+  uint32_t uv = st->uv;
   for (;;) {
     const int k = n < TEX_SUB ? n : TEX_SUB;
     uint16_t *const e = d + k;
-    s_tex.left = n - k;
-    uv = tex_pixels(d, e, tex, uv, duv, su, sv, s_tex.vmask, tex_pack_rg(s_tex.r, s_tex.g),
-                    (int32_t)s_tex.b >> TEX_COLOR_FRAC, blend, swap);
-    n = s_tex.left;
+    st->left = n - k;
+    uv = tex_pixels(d, e, tex, uv, duv, su, sv, st->vmask, tex_pack_rg(st->r, st->g),
+                    (int32_t)st->b >> TEX_COLOR_FRAC, blend, swap);
+    n = st->left;
     if (!n) return;
     d = e;
-    s_tex.r += s_tex.dr;
-    s_tex.g += s_tex.dg;
-    s_tex.b += s_tex.db;
+    st->r += st->dr;
+    st->g += st->dg;
+    st->b += st->db;
   }
 }
 
@@ -258,11 +285,12 @@ __attribute__((always_inline)) static inline void tex_span_affine(uint16_t *d, i
 __attribute__((always_inline)) static inline void tex_span_persp(uint16_t *d, int n,
                                                                  const bool blend,
                                                                  const bool swap) {
-  const uint16_t *const tex = s_tex.tex;
-  const uint32_t su = s_tex.su, sv = s_tex.sv;
-  const float diw = s_tex.diw, duz = s_tex.duz, dvz = s_tex.dvz;
-  float iw = s_tex.iw, uz = s_tex.uz, vz = s_tex.vz;
-  float z = 1.0f / fmaxf(iw, s_tex.iw_floor);
+  tex_state_t *const st = &s_tex;
+  const uint16_t *const tex = st->tex;
+  const uint32_t su = st->su, sv = st->sv;
+  const float diw = st->diw, duz = st->duz, dvz = st->dvz;
+  float iw = st->iw, uz = st->uz, vz = st->vz;
+  float z = 1.0f / fmaxf(iw, st->iw_floor);
   float u0 = tex_clampf(uz * z), v0 = tex_clampf(vz * z);
   for (;;) {
     int k = TEX_SUB;
@@ -279,23 +307,23 @@ __attribute__((always_inline)) static inline void tex_span_persp(uint16_t *d, in
       vz += dvz * part;
       per_pixel = 1.0f / fk;
     }
-    z = 1.0f / fmaxf(iw, s_tex.iw_floor);
+    z = 1.0f / fmaxf(iw, st->iw_floor);
     const float u1 = tex_clampf(uz * z), v1 = tex_clampf(vz * z);
     const uint32_t du = (uint32_t)(int32_t)((u1 - u0) * per_pixel);
     const uint32_t dv = (uint32_t)(int32_t)((v1 - v0) * per_pixel);
     const uint32_t uv = ((uint32_t)(int32_t)u0 << 16) | ((uint32_t)(int32_t)v0 & 0xFFFFu);
     uint16_t *const e = d + k;
-    s_tex.left = n - k;
-    tex_pixels(d, e, tex, uv, (du << 16) + dv, su, sv, s_tex.vmask,
-               tex_pack_rg(s_tex.r, s_tex.g), (int32_t)s_tex.b >> TEX_COLOR_FRAC, blend, swap);
-    n = s_tex.left;
+    st->left = n - k;
+    tex_pixels(d, e, tex, uv, (du << 16) + dv, su, sv, st->vmask,
+               tex_pack_rg(st->r, st->g), (int32_t)st->b >> TEX_COLOR_FRAC, blend, swap);
+    n = st->left;
     if (!n) return;
     d = e;
     u0 = u1;
     v0 = v1;
-    s_tex.r += s_tex.dr;
-    s_tex.g += s_tex.dg;
-    s_tex.b += s_tex.db;
+    st->r += st->dr;
+    st->g += st->dg;
+    st->b += st->db;
   }
 }
 
@@ -328,12 +356,118 @@ __attribute__((always_inline)) static inline int tex_span_end(float x, float flo
   return (int)ceilf(fminf(fmaxf(x, flo), fhi));
 }
 
+// Part of a perspective stretch: the stretch from x whose last column is xend - 1 (the
+// scene's span's, uncut), drawn from `from` to `to` only, by the same steps as
+// tex_span_persp, which draws a whole stretch.
+GFX3D_TEX_FUNC static void tex_persp_piece(uint16_t *row, int x, int from, int to, int xend, float iw,
+                            float uz, float vz, uint32_t r, uint32_t g, uint32_t b) {
+  tex_state_t *const st = &s_tex;
+  const int kf = xend - x;
+  float iw1 = iw, uz1 = uz, vz1 = vz, per_pixel = 1.0f / (float)TEX_SUB;
+  if (kf >= TEX_SUB) {
+    iw1 += st->diw;
+    uz1 += st->duz;
+    vz1 += st->dvz;
+  } else {
+    const float fk = (float)kf, part = fk * (1.0f / (float)TEX_SUB);
+    iw1 += st->diw * part;
+    uz1 += st->duz * part;
+    vz1 += st->dvz * part;
+    per_pixel = 1.0f / fk;
+  }
+  const float z0 = 1.0f / fmaxf(iw, st->iw_floor);
+  const float u0 = tex_clampf(uz * z0), v0 = tex_clampf(vz * z0);
+  const float z1 = 1.0f / fmaxf(iw1, st->iw_floor);
+  const float u1 = tex_clampf(uz1 * z1), v1 = tex_clampf(vz1 * z1);
+  const uint32_t du = (uint32_t)(int32_t)((u1 - u0) * per_pixel);
+  const uint32_t dv = (uint32_t)(int32_t)((v1 - v0) * per_pixel);
+  const uint32_t duv = (du << 16) + dv;
+  const uint32_t uv = (((uint32_t)(int32_t)u0 << 16) | ((uint32_t)(int32_t)v0 & 0xFFFFu)) +
+                      (uint32_t)(from - x) * duv;
+  tex_pixels(row + from, row + to, st->tex, uv, duv, st->su, st->sv, st->vmask,
+             tex_pack_rg(r, g), (int32_t)b >> TEX_COLOR_FRAC, st->blend, st->swap);
+}
+
+// A row's span that the clip cuts where the scene does not (gfx3d_end's split by columns):
+// [xa, xe) of the scene's [xf, xef). The scene's span re-aims every TEX_SUB pixels from xf,
+// so this draws by those same stretches, as their values add up there, and the pixels come
+// out as unsplit: the whole stretches through the span function, a stretch the cut goes
+// through by tex_persp_piece (perspective; affine, only the colour is by stretch).
+__attribute__((noinline)) GFX3D_TEX_FUNC static void tex_cut_span(uint16_t *row, int xa, int xe,
+                                                                  int xf, int xef,
+                                                                  const bool persp) {
+  tex_state_t *const s = &s_tex;
+  const uint32_t dx = (uint32_t)(xf - s->xref);
+  uint32_t r = s->r_y + dx * s->dr_dx, g = s->g_y + dx * s->dg_dx, b = s->b_y + dx * s->db_dx;
+  float iw = 0.0f, uz = 0.0f, vz = 0.0f;
+  if (persp) {
+    const float fdx = (float)(xf - s->xref);
+    iw = s->iw_y + fdx * s->diw_dx;
+    uz = s->uz_y + fdx * s->duz_dx;
+    vz = s->vz_y + fdx * s->dvz_dx;
+  }
+  int x = xf;
+#define TEX_CUT_NEXT()     \
+  {                        \
+    x += TEX_SUB;          \
+    r += s->dr;            \
+    g += s->dg;            \
+    b += s->db;            \
+    if (persp) {           \
+      iw += s->diw;        \
+      uz += s->duz;        \
+      vz += s->dvz;        \
+    }                      \
+  }
+  while (x + TEX_SUB <= xa) TEX_CUT_NEXT()
+  if (!persp) {
+    // The colour is the stretch's, the uv each pixel's own.
+    const int k = x + TEX_SUB - xa;
+    s->r = r;
+    s->g = g;
+    s->b = b;
+    s->uv = s->uv_y + (uint32_t)(xa - s->xref) * s->duv;
+    s->span(row + xa, xe - xa < k ? xe - xa : k);
+    if (xe - xa <= k) return;
+    TEX_CUT_NEXT()
+    s->r = r;
+    s->g = g;
+    s->b = b;
+    s->uv = s->uv_y + (uint32_t)(x - s->xref) * s->duv;
+    s->span(row + x, xe - x);
+    return;
+  }
+  if (x < xa) {
+    const int xend = x + TEX_SUB < xef ? x + TEX_SUB : xef;
+    tex_persp_piece(row, x, xa, xe < xend ? xe : xend, xend, iw, uz, vz, r, g, b);
+    if (xe <= xend) return;
+    TEX_CUT_NEXT()
+  }
+  // Whole stretches, through to the end when it is the scene's: the span's own last one.
+  const int mid = xe == xef ? xe : x + (xe - x) / TEX_SUB * TEX_SUB;
+  if (mid > x) {
+    s->r = r;
+    s->g = g;
+    s->b = b;
+    s->iw = iw;
+    s->uz = uz;
+    s->vz = vz;
+    s->span(row + x, mid - x);
+    if (mid == xe) return;
+    while (x < mid) TEX_CUT_NEXT()
+  }
+  const int xend = x + TEX_SUB < xef ? x + TEX_SUB : xef;
+  tex_persp_piece(row, x, x, xe, xend, iw, uz, vz, r, g, b);
+#undef TEX_CUT_NEXT
+}
+
 // Row by row as disp_fill_tri_sorted goes, every edge from its upper end, handing each
 // row's visible span to the span function. Returns the pixels drawn.
 __attribute__((always_inline)) static inline uint32_t tex_walk(const bool persp) {
   tex_state_t *const s = &s_tex;
   const float x0 = s->x0, y0 = s->y0, x1 = s->x1, y1 = s->y1, x2 = s->x2, y2 = s->y2;
-  const float flo = s->flo, fhi = s->fhi;
+  const float flo = s->flo, fhi = s->fhi, rlo = s->rlo, rhi = s->rhi;
+  const bool cut = s->cut;
   const float s02 = (x2 - x0) / (y2 - y0);
   uint16_t *row = s->row;
   const int stride = s->stride, ya = s->ya, yb = s->yb, xref = s->xref;
@@ -361,7 +495,15 @@ __attribute__((always_inline)) static inline uint32_t tex_walk(const bool persp)
       }
       const int xa = tex_span_first(xl - 0.5f, flo, fhi);
       const int n = tex_span_end(xr - 0.5f, flo, fhi) - xa;
-      if (n > 0) {
+      int xf = xa, xef = xa + n;
+      if (cut && n > 0) {
+        xf = tex_span_first(xl - 0.5f, rlo, rhi);
+        xef = tex_span_end(xr - 0.5f, rlo, rhi);
+      }
+      if (n > 0 && (xf != xa || xef != xa + n)) {
+        pixels += (uint32_t)n;
+        tex_cut_span(row, xa, xa + n, xf, xef, persp);
+      } else if (n > 0) {
         pixels += (uint32_t)n;
         const uint32_t dx = (uint32_t)(xa - xref);
         s->r = s->r_y + dx * s->dr_dx;
@@ -405,9 +547,11 @@ static int s_tex_test_rows;
 #endif
 
 // Draws one triangle into fb, clipped to the inclusive rect (not empty), with the
-// 2^lw x 2^lh texels at px. Returns the pixels it wrote.
+// 2^lw x 2^lh texels at px. rx0..rx1 are the columns its attributes are taken from (the
+// scene's, which the clip may be part of). Returns the pixels it wrote.
 __attribute__((unused)) GFX3D_TEX_FUNC static uint32_t tex_tri(uint16_t *fb, int stride, int cx0, int cy0,
-                                                               int cx1, int cy1, const tex_vert_t *a,
+                                                               int cx1, int cy1, int rx0, int rx1,
+                                                               const tex_vert_t *a,
                                                                const tex_vert_t *b, const tex_vert_t *c,
                                                                const uint16_t *px, int lw, int lh,
                                                                bool blend, bool swap) {
@@ -453,28 +597,36 @@ __attribute__((unused)) GFX3D_TEX_FUNC static uint32_t tex_tri(uint16_t *fb, int
     affine = (iw_max - iw_min) * extent <= TEX_AFFINE_TEXELS * iw_min;
   }
 
-  s_tex.tex = px;
-  s_tex.su = single ? 31u : (uint32_t)(32 - lw);
-  s_tex.sv = (uint32_t)(16 - lw - lh) & 31u;
-  s_tex.vmask = ((1u << lh) - 1u) << lw;
+  tex_state_t *const st = &s_tex;
+  st->tex = px;
+  st->su = single ? 31u : (uint32_t)(32 - lw);
+  st->sv = (uint32_t)(16 - lw - lh) & 31u;
+  st->vmask = ((1u << lh) - 1u) << lw;
 
   // Attributes start at a column on screen, near the top vertex: any pixel is less than
-  // a clip's width from it, and the first row is where they start down the triangle.
+  // a scene's width from it, and the first row is where they start down the triangle. The
+  // column is the scene's, not the clip's, so that when gfx3d_end splits the scene by
+  // columns each part starts every row's attributes from the same place, to the same values.
   const float flo = (float)cx0, fhi = (float)(cx1 + 1);
-  const int xref = (int)fminf(fmaxf(x0, flo), (float)cx1);
-  s_tex.row = fb + (size_t)ya * stride;
-  s_tex.stride = stride;
-  s_tex.ya = ya;
-  s_tex.yb = yb;
-  s_tex.xref = xref;
-  s_tex.x0 = x0;
-  s_tex.y0 = y0;
-  s_tex.x1 = x1;
-  s_tex.y1 = y1;
-  s_tex.x2 = x2;
-  s_tex.y2 = y2;
-  s_tex.flo = flo;
-  s_tex.fhi = fhi;
+  const int xref = (int)fminf(fmaxf(x0, (float)rx0), (float)rx1);
+  st->row = fb + (size_t)ya * stride;
+  st->stride = stride;
+  st->ya = ya;
+  st->yb = yb;
+  st->xref = xref;
+  st->x0 = x0;
+  st->y0 = y0;
+  st->x1 = x1;
+  st->y1 = y1;
+  st->x2 = x2;
+  st->y2 = y2;
+  st->flo = flo;
+  st->fhi = fhi;
+  st->rlo = (float)rx0;
+  st->rhi = (float)(rx1 + 1);
+  st->cut = cx0 > rx0 || cx1 < rx1;
+  st->blend = blend;
+  st->swap = swap;
   const float fx = (float)xref + 0.5f - x0, fy = (float)ya + 0.5f - y0;
 
   // An attribute's gradient is (d1 * gxa - d2 * gxb, d2 * gya - d1 * gyb), d1 and d2 its
@@ -498,10 +650,10 @@ __attribute__((unused)) GFX3D_TEX_FUNC static uint32_t tex_tri(uint16_t *fb, int
     const float d2 = (float)(((c->color >> (shift)) & (mask)) - c0);                        \
     const float scale = (mul) * TEX_COLOR_ONE;                                              \
     const float gx = (d1 * gxa - d2 * gxb) * scale, gy = (d2 * gya - d1 * gyb) * scale;     \
-    s_tex.name##_y = tex_f2u(((float)c0 * (mul) + (rnd)) * TEX_COLOR_ONE + gx * fx + gy * fy); \
-    s_tex.d##name##_dx = tex_f2u(gx);                                                       \
-    s_tex.d##name##_dy = tex_f2u(gy);                                                       \
-    s_tex.d##name = (uint32_t)TEX_SUB * s_tex.d##name##_dx;                                 \
+    st->name##_y = tex_f2u(((float)c0 * (mul) + (rnd)) * TEX_COLOR_ONE + gx * fx + gy * fy); \
+    st->d##name##_dx = tex_f2u(gx);                                                       \
+    st->d##name##_dy = tex_f2u(gy);                                                       \
+    st->d##name = (uint32_t)TEX_SUB * st->d##name##_dx;                                 \
   }
   TEX_CHANNEL(r, 11, 31, TEX_MUL_RB, TEX_ROUND_RB)
   TEX_CHANNEL(g, 5, 63, TEX_MUL_G, TEX_ROUND_G)
@@ -522,11 +674,11 @@ __attribute__((unused)) GFX3D_TEX_FUNC static uint32_t tex_tri(uint16_t *fb, int
     const uint32_t pv = tex_f2u(fv0 * TEX_UV_ONE + gvx * fx + gvy * fy);
     // Rounded: a span adds its step up, and only this ends a long one near the right
     // texel. A negative dv in the sum borrows from u what its low half will carry back.
-    s_tex.duv = (tex_f2u(floorf(gux + 0.5f)) << 16) + tex_f2u(floorf(gvx + 0.5f));
-    s_tex.duv_dy = (tex_f2u(floorf(guy + 0.5f)) << 16) + tex_f2u(floorf(gvy + 0.5f));
-    s_tex.uv_y = (pu << 16) | (pv & 0xFFFFu);
-    if (single) s_tex.uv_y = s_tex.duv = s_tex.duv_dy = 0;
-    s_tex.span = swap ? (blend ? tex_affine_blend_swap : tex_affine_plain_swap)
+    st->duv = (tex_f2u(floorf(gux + 0.5f)) << 16) + tex_f2u(floorf(gvx + 0.5f));
+    st->duv_dy = (tex_f2u(floorf(guy + 0.5f)) << 16) + tex_f2u(floorf(gvy + 0.5f));
+    st->uv_y = (pu << 16) | (pv & 0xFFFFu);
+    if (single) st->uv_y = st->duv = st->duv_dy = 0;
+    st->span = swap ? (blend ? tex_affine_blend_swap : tex_affine_plain_swap)
                       : (blend ? tex_affine_blend_host : tex_affine_plain_host);
     return tex_walk_affine();
   }
@@ -539,21 +691,21 @@ __attribute__((unused)) GFX3D_TEX_FUNC static uint32_t tex_tri(uint16_t *fb, int
     const float gix = diw1 * gxa - diw2 * gxb, giy = diw2 * gya - diw1 * gyb;
     const float gux = duz1 * gxa - duz2 * gxb, guy = duz2 * gya - duz1 * gyb;
     const float gvx = dvz1 * gxa - dvz2 * gxb, gvy = dvz2 * gya - dvz1 * gyb;
-    s_tex.diw_dx = gix;
-    s_tex.diw_dy = giy;
-    s_tex.duz_dx = gux;
-    s_tex.duz_dy = guy;
-    s_tex.dvz_dx = gvx;
-    s_tex.dvz_dy = gvy;
-    s_tex.diw = gix * (float)TEX_SUB;
-    s_tex.duz = gux * (float)TEX_SUB;
-    s_tex.dvz = gvx * (float)TEX_SUB;
+    st->diw_dx = gix;
+    st->diw_dy = giy;
+    st->duz_dx = gux;
+    st->duz_dy = guy;
+    st->dvz_dx = gvx;
+    st->dvz_dy = gvy;
+    st->diw = gix * (float)TEX_SUB;
+    st->duz = gux * (float)TEX_SUB;
+    st->dvz = gvx * (float)TEX_SUB;
     // Above 0 whatever came in (NaN included): no division by a zero of either sign.
-    s_tex.iw_floor = fmaxf(iw_min, 1e-30f);
-    s_tex.iw_y = iw0 + gix * fx + giy * fy;
-    s_tex.uz_y = uz0 + gux * fx + guy * fy;
-    s_tex.vz_y = vz0 + gvx * fx + gvy * fy;
-    s_tex.span = swap ? (blend ? tex_persp_blend_swap : tex_persp_plain_swap)
+    st->iw_floor = fmaxf(iw_min, 1e-30f);
+    st->iw_y = iw0 + gix * fx + giy * fy;
+    st->uz_y = uz0 + gux * fx + guy * fy;
+    st->vz_y = vz0 + gvx * fx + gvy * fy;
+    st->span = swap ? (blend ? tex_persp_blend_swap : tex_persp_plain_swap)
                       : (blend ? tex_persp_blend_host : tex_persp_plain_host);
     return tex_walk_persp();
   }
