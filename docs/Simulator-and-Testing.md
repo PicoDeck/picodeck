@@ -303,12 +303,22 @@ In the simulator, send the same words through the [`dev_command`](#driving-it-fr
 | `audiostat [reset]` | Audio timing | yes | yes |
 | `stack` | Stack peaks | yes | no |
 | `psram [full]`, `mp3stats` | PSRAM test; MP3 counts | yes | no (`get_heap_info`, `get_mp3_stats`) |
+| `qpsram`, `qpsram fast on\|off` | The main PSRAM's timing; arms or disarms its opt-in 100 MHz | yes | no |
 | `alarmpool`, `kbdstat`, `netstat`, `xipstat`, `splash`, `lognoise`, `mp3bench`, `prof` | Firmware diagnostics | yes | no |
 
 While an app runs: `reboot` and `reboot-flash` act at once (no teardown); `reboot-ota` is dropped; `usb` waits for the launcher. Exit to the launcher before flashing. `get`, `put`, `screenshot` and the base64 forms share the port with the log, so each ends with a checksum to check against, and other log lines are dropped during a transfer and counted when it ends. On the device, a native app that never calls `sys->poll()` does not see commands until the launcher.
 
 ### Details
 
+- `qpsram fast on` arms the main PSRAM's 100 MHz mode, and `reboot` then
+  calibrates it: before anything is in PSRAM, it tries every read delay at
+  200 and 300 MHz at a 100 MHz divider (and at 266 MHz at 133 MHz, an
+  experiment above the part's 3.3 V rating), and uses the middle of the longest
+  run of passing delays where at least three pass. `qpsram` shows the result
+  (`pass=` has a bit per delay that passed) and the timing in force. The arm
+  is a POWMAN scratch flag: switching off disarms it, and so does a boot after
+  a crash, a hang, a failed boot or an unfinished calibration. Off, every
+  clock keeps the 75 MHz cap. For soak testing, not yet a default.
 - `stack` prints `msp_peak`, `core1_peak`, the running app's stack peak and
   `os_cmd_peak` (the last launcher command's peak on its 32 KB PSRAM stack).
 - `exit` with no app running replies `Error: exit: no app running`.

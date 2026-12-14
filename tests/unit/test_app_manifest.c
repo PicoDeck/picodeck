@@ -174,7 +174,8 @@ static void test_ints(void) {
 
 // system_clock_khz: only the validated clocks; anything else is the default.
 static void test_system_clock_table(void) {
-  static const uint32_t ok[] = {125000, 150000, 200000, 250000, 300000};
+  static const uint32_t ok[] = {125000, 150000, 200000, 250000, 266000,
+                                300000};
   char j[64];
   for (unsigned i = 0; i < sizeof(ok) / sizeof(ok[0]); i++) {
     snprintf(j, sizeof(j), "{\"system_clock_khz\": %lu}", (unsigned long)ok[i]);

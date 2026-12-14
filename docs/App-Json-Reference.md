@@ -32,7 +32,7 @@ An app with no `app.json` still runs: the launcher lists it under its folder nam
 | [`category`](#category) | string | `demos` | yes | yes | `games`, `tools`, `system`, `demos`, `emulators`, `network` |
 | [`requirements`](#requirements) | array of strings | none | yes | shown in the store | See [App Requirements](Global-Variables-and-Permissions.md#app-requirements) |
 | [`opens`](#opens) | array of strings | none | yes | no | Up to 16 file extensions, 1-8 characters of `a-z 0-9 _ -` each. See [below](#opens) |
-| [`system_clock_khz`](#system_clock_khz) | integer | the OS's 200 MHz | yes | no | `125000`, `150000`, `200000`, `250000`, `300000` |
+| [`system_clock_khz`](#system_clock_khz) | integer | the OS's 200 MHz | yes | no | `125000`, `150000`, `200000`, `250000`, `266000`, `300000` |
 | [`min_psram_kb`](#min_psram_kb) | integer | no check | yes | no | KB |
 | [`min_firmware`](#min_firmware) | string | `0.0.0` | no | yes | A released firmware version |
 | `author` | string | the repo's owner | no | yes | 60 characters |

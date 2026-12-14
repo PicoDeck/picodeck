@@ -3,6 +3,7 @@
 #include "hardware/structs/xip.h"
 #include "hardware/xip_cache.h"
 #include "hardware/watchdog.h"
+#include "hardware/vreg.h"
 #include "pico/bootrom.h"
 #include "pico/multicore.h"
 #include "pico/runtime_init.h"
@@ -2132,6 +2133,68 @@ static void boot_keyboard(void) {
   sleep_ms(5000);
 }
 
+#ifdef PICO_RP2350
+// The opt-in 100 MHz PSRAM (drivers/qmi_psram.h), at boot, under the watchdog
+// the quad attempt armed: when armed, calibrate it at 200 MHz (the launcher's
+// clock), at 266 MHz (133 MHz PSRAM, an experiment) and at 300 MHz (the
+// fastest an app asks for) and turn it on. Here,
+// before anything is in PSRAM and before the second core starts, a delay that
+// fails reads only the test's own garbage. A boot after a failed one, or after
+// a crash, or one that finds the previous calibration never finished (it hung,
+// and the watchdog reset), disarms it instead: back to 75 MHz, until the
+// `qpsram fast on` dev command arms it again.
+static void psram_fast_boot(bool failed_before) {
+  if (!qmi_psram_fast_armed()) {
+    qmi_psram_fast_mark_trying(false);
+    return;
+  }
+  if (failed_before || qmi_psram_fast_was_trying() || !qmi_psram_is_quad()) {
+    printf("[QMI_PSRAM] fast mode disarmed: %s\n",
+           failed_before ? "the previous boot failed or crashed"
+           : qmi_psram_is_quad() ? "the previous calibration did not finish"
+                                 : "no quad mode");
+    qmi_psram_fast_arm(false);
+    qmi_psram_fast_mark_trying(false);
+    return;
+  }
+  qmi_psram_fast_mark_trying(true);
+  watchdog_update();
+  qmi_psram_fast_calibrate();  // at 200 MHz
+  // 266 and 300 MHz as launcher_apply_clock goes there: the voltage first,
+  // the PSRAM timing safe at both clocks across each switch, then exact for
+  // the new one. 266 MHz is the 133 MHz experiment (qmi_psram.h).
+  vreg_set_voltage(VREG_VOLTAGE_1_20);
+  sleep_ms(2);
+  static const uint32_t k_cal_khz[] = {266000, 300000};
+  uint32_t at_khz = 200000;
+  for (size_t i = 0; i < sizeof k_cal_khz / sizeof k_cal_khz[0]; i++) {
+    qmi_psram_prescale_timing(at_khz * 1000u, k_cal_khz[i] * 1000u);
+    if (!set_sys_clock_khz(k_cal_khz[i], false)) {
+      qmi_psram_update_timing();  // still at_khz: its own timing again
+      continue;
+    }
+    at_khz = k_cal_khz[i];
+    qmi_psram_update_timing();
+    watchdog_update();
+    qmi_psram_fast_calibrate();
+  }
+  if (at_khz != 200000) {
+    qmi_psram_prescale_timing(at_khz * 1000u, 200000000u);
+    set_sys_clock_khz(200000, false);
+  }
+  qmi_psram_update_timing();
+  clock_configure(clk_peri, 0, CLOCKS_CLK_PERI_CTRL_AUXSRC_VALUE_CLKSRC_PLL_SYS, 200 * MHZ,
+                  200 * MHZ);  // as main set it: set_sys_clock_khz moved it to PLL_USB
+  vreg_set_voltage(VREG_VOLTAGE_DEFAULT);
+  sleep_ms(2);
+  qmi_psram_fast_enable(true);
+  qmi_psram_update_timing();  // 200 MHz's, if it calibrated
+  qmi_psram_fast_mark_trying(false);
+  watchdog_update();
+  printf("[QMI_PSRAM] fast mode %s\n", qmi_psram_fast_enabled() ? "on" : "unusable: off");
+}
+#endif
+
 int main(void) {
   // Paint the free part of the 4 KB main stack so the `stack` dev command
   // can report its high-water mark (the launcher and IRQs stay on the MSP).
@@ -2148,6 +2211,10 @@ int main(void) {
   // clears the scratch registers.
   uint32_t scratch0 = watchdog_hw->scratch[0];
   bool wdt_reset = watchdog_caused_reboot();
+  // A hang the running watchdog reset (watchdog_enable's mark still in
+  // scratch[4]; watchdog_reboot clears it): disarms the fast PSRAM.
+  const bool hung_before = watchdog_enable_caused_reboot();
+  (void)hung_before;
   int boot_attempt = 0;
   bool skip_boot_watchdog = false;
 
@@ -2238,6 +2305,7 @@ int main(void) {
     qmi_psram_init(47);
     watchdog_update();
     watchdog_hw->scratch[4] = 0;
+    psram_fast_boot(boot_attempt > 0 || s_had_crash || hung_before);
   }
 #endif
 

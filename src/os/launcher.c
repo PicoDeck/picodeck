@@ -691,7 +691,7 @@ void launcher_apply_clock(uint32_t khz) {
     enum vreg_voltage v = VREG_VOLTAGE_DEFAULT;  // 1.10V, good to ~200 MHz
     if (khz >= 400000)
       v = VREG_VOLTAGE_1_25;
-    else if (khz >= 300000)
+    else if (khz >= 260000)  // 266 and 300 MHz
       v = VREG_VOLTAGE_1_20;
     else if (khz >= 250000)
       v = VREG_VOLTAGE_1_15;
@@ -770,7 +770,7 @@ void launcher_apply_clock(uint32_t khz) {
     enum vreg_voltage v = VREG_VOLTAGE_DEFAULT;
     if (khz >= 400000)
       v = VREG_VOLTAGE_1_25;
-    else if (khz >= 300000)
+    else if (khz >= 260000)  // 266 and 300 MHz
       v = VREG_VOLTAGE_1_20;
     else if (khz >= 250000)
       v = VREG_VOLTAGE_1_15;

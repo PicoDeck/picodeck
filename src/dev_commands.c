@@ -9,6 +9,7 @@
 #include "drivers/keyboard.h"
 #include "drivers/mp3_player.h"
 #include "drivers/pio_psram.h"
+#include "drivers/qmi_psram.h"
 #include "drivers/sdcard.h"
 #include "drivers/sound.h"
 #include "drivers/wifi.h"
@@ -605,6 +606,35 @@ static void dev_command_run(void *arg) {
                (unsigned long)APP_STACK_OS_SIZE,
                (unsigned long)app_stack_lent_peak(),
                (unsigned long)app_stack_lent_size());
+    } else if (strcmp(s_cmd_buf, "qpsram") == 0 || strcmp(s_cmd_buf, "qpsram fast on") == 0 ||
+               strcmp(s_cmd_buf, "qpsram fast off") == 0) {
+        // The QMI PSRAM's timing, and the opt-in 100 MHz (drivers/qmi_psram.h):
+        // `qpsram fast on` arms it, for the next boot (`reboot`) to calibrate and
+        // turn on; `qpsram fast off` disarms it and leaves it from the next clock
+        // change (an app's launch or exit) or reboot. Power-off disarms it too.
+        if (strcmp(s_cmd_buf, "qpsram fast on") == 0) {
+            qmi_psram_fast_arm(true);
+            printf("[DEV] PSRAM fast: armed; `reboot` to calibrate and turn it on\n");
+        } else if (strcmp(s_cmd_buf, "qpsram fast off") == 0) {
+            qmi_psram_fast_arm(false);
+            qmi_psram_fast_enable(false);
+            printf("[DEV] PSRAM fast: disarmed; 75 MHz from the next clock change\n");
+        }
+        uint32_t div, rx;
+        qmi_psram_current(&div, &rx);
+        const uint32_t sys = clock_get_hz(clk_sys);
+        printf("[DEV] PSRAM: quad=%d armed=%d fast=%d now: %lu MHz sys, div=%lu (%lu kHz SCK) "
+               "rxdelay=%lu",
+               (int)qmi_psram_is_quad(), (int)qmi_psram_fast_armed(),
+               (int)qmi_psram_fast_enabled(), (unsigned long)(sys / 1000000u),
+               (unsigned long)div, (unsigned long)(div ? sys / div / 1000u : 0),
+               (unsigned long)rx);
+        qmi_psram_fast_cal_t f;
+        for (int i = 0; qmi_psram_fast_result(i, &f); i++)
+            printf(" cal%d: %lu MHz div=%lu pass=0x%02lx rxdelay=%d", i,
+                   (unsigned long)(f.sys_hz / 1000000u), (unsigned long)f.clkdiv,
+                   (unsigned long)f.pass_mask, f.rxdelay);
+        printf("\n");
     } else if (strcmp(s_cmd_buf, "ver") == 0) {
         printf("[DEV] PicoDeck build %s %s\n", __DATE__, __TIME__);
     } else if (strcmp(s_cmd_buf, "status") == 0) {

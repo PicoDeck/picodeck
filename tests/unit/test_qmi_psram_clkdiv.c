@@ -11,10 +11,10 @@
 #include "qmi_psram.h"
 
 // app_manifest_clock_valid() accepts 0 (meaning "use the boot default") and
-// these five real clocks (kHz). 0 is not a sys_hz an app ever runs at, so it
+// these six real clocks (kHz). 0 is not a sys_hz an app ever runs at, so it
 // is not exercised here.
 static const uint32_t k_app_clocks_khz[] = {125000, 150000, 200000, 250000,
-                                            300000};
+                                            266000, 300000};
 
 // The fixed target the fix must hit: 75 MHz, the fastest SCK proven with the
 // boot-calibrated RXDELAY (see the file header). Checked against this literal
@@ -169,7 +169,45 @@ static void test_rxdelay_caps_at_the_field_width_and_needs_a_boot_clock(void) {
   CHECK_EQ_U32(qmi_psram_rxdelay(2, 0u, 300000000u), 2);
 }
 
+// The opt-in fast mode: 100 MHz at the clocks it calibrates, and never above
+// the chip's 109 MHz rating at any clock an app can ask for.
+static void test_fast_divider_gives_100mhz_at_200_and_300(void) {
+  CHECK_EQ_U32(qmi_psram_fast_clkdiv(200000000u), 2);
+  CHECK_EQ_U32(qmi_psram_fast_clkdiv(300000000u), 3);
+  for (size_t i = 0; i < sizeof(k_app_clocks_khz) / sizeof(k_app_clocks_khz[0]); i++) {
+    const uint32_t hz = k_app_clocks_khz[i] * 1000u;
+    if (hz != QMI_PSRAM_FAST_266_HZ)  // the 133 MHz experiment, below
+      CHECK(hz / qmi_psram_fast_clkdiv(hz) <= 109000000u);
+  }
+  CHECK_EQ_U32(qmi_psram_fast_clkdiv(266000000u), 2);  // 133 MHz
+  CHECK_EQ_U32(qmi_psram_fast_clkdiv(250000000u), 3);  // 83 MHz: unchanged
+  CHECK_EQ_U32(qmi_psram_fast_clkdiv(1000u), 1);
+}
+
+// The delay run: the middle of the longest run of passes, or none.
+static void test_pick_rxdelay_takes_the_middle_of_the_longest_run(void) {
+  CHECK_EQ_INT(qmi_psram_pick_rxdelay(0x00u, 3), -1);       // nothing passed
+  CHECK_EQ_INT(qmi_psram_pick_rxdelay(0x06u, 3), -1);       // 1-2: too short
+  CHECK_EQ_INT(qmi_psram_pick_rxdelay(0x0Eu, 3), 2);        // 1-3: 2
+  CHECK_EQ_INT(qmi_psram_pick_rxdelay(0x1Eu, 3), 3);        // 1-4: upper middle
+  CHECK_EQ_INT(qmi_psram_pick_rxdelay(0xFFu, 3), 4);        // all
+  CHECK_EQ_INT(qmi_psram_pick_rxdelay(0xE7u, 3), 6);        // 0-2 and 5-7: the later
+  CHECK_EQ_INT(qmi_psram_pick_rxdelay(0x3Bu, 3), 4);        // 0-1, 3-5: 3-5
+  CHECK_EQ_INT(qmi_psram_pick_rxdelay(0x15u, 1), 4);        // single passes, later
+  CHECK_EQ_INT(qmi_psram_pick_rxdelay(0xFFu, 0), -1);       // no minimum is no answer
+  CHECK_EQ_INT(qmi_psram_pick_rxdelay(0x1FFu, 3), 4);       // bits past 7 ignored
+  // Whatever it picks passed, with a passing value on either side.
+  for (uint32_t m = 0; m < 256; m++) {
+    const int r = qmi_psram_pick_rxdelay(m, QMI_PSRAM_FAST_MIN_RUN);
+    if (r < 0) continue;
+    CHECK(r >= 1 && r <= 6);
+    CHECK((m >> (r - 1) & 7u) == 7u);
+  }
+}
+
 int main(void) {
+  test_fast_divider_gives_100mhz_at_200_and_300();
+  test_pick_rxdelay_takes_the_middle_of_the_longest_run();
   test_every_supported_clock_keeps_sck_at_or_below_75mhz();
   test_existing_operating_points_keep_their_dividers();
   test_250mhz_gets_a_higher_divider_than_before();
