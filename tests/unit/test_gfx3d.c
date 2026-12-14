@@ -3414,6 +3414,42 @@ static int spr_make(gfx3d_sprite_t *s, int n) {
   return n;
 }
 
+// 256 images in one context (a game's enemies in 8 directions, each pose an image), and every
+// one of them drawn: the last slot, and a frame of many slots, each its own colour, the
+// indexed palettes of them all made in one end.
+static void test_sprites_many_images(void) {
+  gfx3d_t *g = gfx3d_new(W, H);
+  static uint16_t imgs[256][16];
+  for (int i = 0; i < 256; i++) {
+    for (int k = 0; k < 16; k++) imgs[i][k] = (uint16_t)(0x0841u * (uint16_t)(i % 31 + 1) ^ (uint16_t)(i << 5));
+    CHECK_EQ_INT(gfx3d_image_add(g, 4, 4, 0, imgs[i]), i);
+  }
+  CHECK(gfx3d_image_add(g, 4, 4, 0, imgs[0]) == -1);  // the 257th
+  const float cam[3] = {0, 0, 0};
+  gfx3d_set_camera(g, cam, 0, 0, 0);
+  for (int pass = 0; pass < 2; pass++) {
+    gfx3d_begin(g, true, BG);
+    gfx3d_sprite_t sp[16];
+    for (int k = 0; k < 16; k++) {
+      sp[k].x = (float)(k - 8) * 0.25f + 0.125f;
+      sp[k].y = 0;
+      sp[k].z = -5;
+      sp[k].size = 0.2f;
+      sp[k].slot = pass ? (uint32_t)(255 - 16 * k) : 255u;
+    }
+    CHECK_EQ_INT(gfx3d_draw_sprites(g, sp, 16, 0), 16);
+    gfx3d_target_t t = spr_target(g, s_fb);  // images resolved, as the API's target does
+    gfx3d_end(g, &t);
+    for (int k = 0; k < 16; k++) {
+      float sx, sy, d;
+      const float p[3] = {sp[k].x, sp[k].y, sp[k].z};
+      CHECK(gfx3d_project(g, p, &sx, &sy, &d));
+      CHECK_EQ_U32(px((int)sx, (int)sy), imgs[sp[k].slot][0]);
+    }
+  }
+  gfx3d_free(g);
+}
+
 static void test_sprites_bulk_matches_single(void) {
   enum { N = 400 };
   static gfx3d_sprite_t sp[N];
@@ -5257,6 +5293,7 @@ int main(void) {
   test_tmesh_viewport_clip_swap();
   test_tmesh_bad_values_stay_safe();
   test_tmesh_scene_crc();
+  test_sprites_many_images();
   test_sprites_bulk_matches_single();
   test_sprites_bulk_edges();
   test_sprites_wild_positions();

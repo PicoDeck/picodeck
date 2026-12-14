@@ -3999,9 +3999,9 @@ void unicorn_build_api_struct(uc_engine *uc, uint32_t api_base, uint32_t tramp_b
     write32(uc, api_base + 64, video_addr);
     write32(uc, api_base + 68, modplayer_addr);
     write32(uc, api_base + 72, zip_addr);
-    write32(uc, api_base + 76, 13);  // version = 13 (gfx3d->drawMeshAt; 12 = sys->openFile/openedFile/wasReturned; 11 = gfx3d, sys->getFirmwareId/getClockKhz/resetIdleTimer; 10 = gamepad->getAxis; 9 = gamepad; 8 = http->setInsecure, tcp->connectEx; matches src/main.c g_api.version)
+    write32(uc, api_base + 76, 14);  // version = 14 (gfx3d: 256 images; 13 = gfx3d->drawMeshAt; 12 = sys->openFile/openedFile/wasReturned; 11 = gfx3d, sys->getFirmwareId/getClockKhz/resetIdleTimer; 10 = gamepad->getAxis; 9 = gamepad; 8 = http->setInsecure, tcp->connectEx; matches src/main.c g_api.version)
     write32(uc, api_base + 80, gamepad_addr);
     write32(uc, api_base + 84, gfx3d_addr);
 
-    printf("[UNICORN] PicoCalcAPI struct at 0x%08x, version=13\n", api_base);
+    printf("[UNICORN] PicoCalcAPI struct at 0x%08x, version=14\n", api_base);
 }

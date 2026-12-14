@@ -853,7 +853,7 @@ typedef struct {
 //   is rasterised, in texture repeats. An offset, not a step: it replaces the last one,
 //   so to move water pass a total that grows with the frame number.
 // imageAdd(w, h, key, pixels): a w x h (1..1024) sprite image with colour key `key`
-//   (0: none), copied. Its slot counting from 0, or -1 (bad arguments, 64 images, out
+//   (0: none), copied. Its slot counting from 0, or -1 (bad arguments, 256 images (64 before API version 14), out
 //   of memory). An image of at most 256 colours grows, inside the end() that first draws
 //   it, to about w*h*3 + 2*colours + 8 B (from w*h*2), with old + new + 512 B held for a
 //   moment and the old block's hole left; that frame pays the indexing. Without the memory
@@ -983,6 +983,7 @@ typedef struct PicoCalcAPI {
                                              // 11=gfx3d, sys->getFirmwareId/getClockKhz/resetIdleTimer
                                              // 12=sys->openFile/openedFile/wasReturned
                                              // 13=gfx3d->drawMeshAt
+                                             // 14=gfx3d: 256 images (imageAdd)
     // --- API version 9: fields after `version` (check it first) ---
     const picocalc_gamepad_t     *gamepad;     // logical gamepad (PAD_*)
     // --- API version 11 ---

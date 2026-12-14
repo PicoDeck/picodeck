@@ -29,7 +29,7 @@
 // can address. A single constant, so a later change to the encoding moves it.
 #define GFX3D_REC_LIMIT 0x7FFF
 #define GFX3D_MAX_TEXTURES 64
-#define GFX3D_MAX_IMAGES 64
+#define GFX3D_MAX_IMAGES 256  // 64 before API version 14
 
 // Per-triangle flags.
 #define GFX3D_DOUBLE_SIDED 1u  // draw the back face too (lit as its own side)

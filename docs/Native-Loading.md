@@ -207,6 +207,7 @@ The `api->version` field indicates which additions are present:
 - `11` — `api->gfx3d` (textured 3D renderer); `sys->getFirmwareId`, `sys->getClockKhz`, `sys->resetIdleTimer`
 - `12` — `sys->openFile`, `sys->openedFile`, `sys->wasReturned` (opening files)
 - `13` — `gfx3d->drawMeshAt` (a mesh painted at the depth the app gives: level geometry in the app's own order)
+- `14` — `gfx3d->imageAdd` holds 256 images in a context (64 before)
 
 #### Which firmware has which version
 
