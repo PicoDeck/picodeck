@@ -697,8 +697,6 @@ enum {
     SLOT_GFX3D_END,
     SLOT_GFX3D_GET_STATS,
     SLOT_GFX3D_DRAW_MESH_AT,  // API v13
-    SLOT_GFX3D_END_ASYNC,     // API v15
-    SLOT_GFX3D_WAIT,
     SLOT_GFX3D_TABLE_END,
 
     SLOT_TOTAL_COUNT = SLOT_GFX3D_TABLE_END,
@@ -3340,17 +3338,6 @@ static void tramp_gfx3d_end(uc_engine *uc) {
     if (g) g_gfx3d_api.end(g);
 }
 
-// The simulator has no second core: endAsync draws the whole scene, and wait has nothing to do.
-static void tramp_gfx3d_end_async(uc_engine *uc) {
-    pc3d_t g = handle_unwrap(read_reg(uc, UC_ARM_REG_R0));
-    if (g) g_gfx3d_api.endAsync(g);
-}
-
-static void tramp_gfx3d_wait(uc_engine *uc) {
-    pc3d_t g = handle_unwrap(read_reg(uc, UC_ARM_REG_R0));
-    if (g) g_gfx3d_api.wait(g);
-}
-
 static void tramp_gfx3d_get_stats(uc_engine *uc) {
     pc3d_t g = handle_unwrap(read_reg(uc, UC_ARM_REG_R0));
     uint32_t out = read_reg(uc, UC_ARM_REG_R1);
@@ -3756,8 +3743,6 @@ void unicorn_tramp_init(uc_engine *uc) {
     s_dispatch[SLOT_GFX3D_END]            = tramp_gfx3d_end;
     s_dispatch[SLOT_GFX3D_GET_STATS]      = tramp_gfx3d_get_stats;
     s_dispatch[SLOT_GFX3D_DRAW_MESH_AT]   = tramp_gfx3d_draw_mesh_at;
-    s_dispatch[SLOT_GFX3D_END_ASYNC]      = tramp_gfx3d_end_async;
-    s_dispatch[SLOT_GFX3D_WAIT]           = tramp_gfx3d_wait;
 }
 
 // The API calls that put pixels in the back buffer.
@@ -3786,8 +3771,6 @@ static bool slot_draws(uint32_t slot) {
     case SLOT_GFX_DRAW_REGION:
     case SLOT_GFX_DRAW_SCALED:
     case SLOT_GFX3D_END:  // the fill and every triangle land at its end, none before
-    case SLOT_GFX3D_END_ASYNC:
-    case SLOT_GFX3D_WAIT:
         return true;
     default:
         return false;
@@ -4016,7 +3999,7 @@ void unicorn_build_api_struct(uc_engine *uc, uint32_t api_base, uint32_t tramp_b
     write32(uc, api_base + 64, video_addr);
     write32(uc, api_base + 68, modplayer_addr);
     write32(uc, api_base + 72, zip_addr);
-    write32(uc, api_base + 76, 15);  // version = 15 (gfx3d->endAsync/wait; 14 = gfx3d: 256 images; 13 = gfx3d->drawMeshAt; 12 = sys->openFile/openedFile/wasReturned; 11 = gfx3d, sys->getFirmwareId/getClockKhz/resetIdleTimer; 10 = gamepad->getAxis; 9 = gamepad; 8 = http->setInsecure, tcp->connectEx; matches src/main.c g_api.version)
+    write32(uc, api_base + 76, 14);  // version = 14 (gfx3d: 256 images; 13 = gfx3d->drawMeshAt; 12 = sys->openFile/openedFile/wasReturned; 11 = gfx3d, sys->getFirmwareId/getClockKhz/resetIdleTimer; 10 = gamepad->getAxis; 9 = gamepad; 8 = http->setInsecure, tcp->connectEx; matches src/main.c g_api.version)
     write32(uc, api_base + 80, gamepad_addr);
     write32(uc, api_base + 84, gfx3d_addr);
 

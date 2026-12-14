@@ -121,10 +121,7 @@ static_assert(sizeof(s_jpeg_sram) >= GFX3D_LENT_BYTES, "s_jpeg_sram holds gfx3d_
 // and the borrowers are all on Core 0.
 static int s_players;
 
-extern "C" void gfx3d_finish_pending(void);
-
 extern "C" void *charshader_sram(size_t *bytes) {
-    gfx3d_finish_pending();  // a scene gfx3d_end_async left holds the block until it is done
     if (s_players) return NULL;
     *bytes = sizeof(s_jpeg_sram);
     return &s_jpeg_sram;
@@ -811,7 +808,6 @@ video_player_t *video_player_create(void) {
     priv->osd_backup = (uint16_t *)umm_malloc(OSD_STRIP_H * FB_WIDTH * sizeof(uint16_t));
 
     player->priv = priv;
-    gfx3d_finish_pending();  // the block is the player's from here
     s_players++;
     return player;
 }

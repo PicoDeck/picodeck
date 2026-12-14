@@ -2442,7 +2442,7 @@ int main(void) {
   g_api.video       = &s_video_impl;
   g_api.modplayer   = &s_modplayer_impl;
   g_api.zip         = &s_zip_impl;
-  g_api.version     = 15; // 15 = gfx3d->endAsync/wait; 14 = gfx3d: 256 images (imageAdd); 13 = gfx3d->drawMeshAt; 12 = sys->openFile/openedFile/wasReturned; 11 = gfx3d, sys->getFirmwareId/getClockKhz/resetIdleTimer; 10 = gamepad->getAxis; 9 = gamepad; 8 = TLS verify: http->setInsecure, tcp->connectEx; 7 = video seek/OSD; 6 = fonts; 5 = zip handles
+  g_api.version     = 14; // 14 = gfx3d: 256 images (imageAdd); 13 = gfx3d->drawMeshAt; 12 = sys->openFile/openedFile/wasReturned; 11 = gfx3d, sys->getFirmwareId/getClockKhz/resetIdleTimer; 10 = gamepad->getAxis; 9 = gamepad; 8 = TLS verify: http->setInsecure, tcp->connectEx; 7 = video seek/OSD; 6 = fonts; 5 = zip handles
   g_api.gamepad     = &s_gamepad_impl;
   g_api.gfx3d       = &g_gfx3d_api;
   // fs wired after SD card init

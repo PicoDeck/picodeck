@@ -3861,119 +3861,6 @@ static void test_par_split(void) {
   gfx3d_free(g);
 }
 
-// gfx3d_end_async: core 1's part posted and the call returns; gfx3d_wait draws core 0's part and
-// joins. The same pixels and stats as gfx3d_end, with the lent block's stack or without, the
-// second core's part run there or taken back; declined, the scene is drawn whole at once and
-// gfx3d_wait does nothing; any call on a context meanwhile finishes the scene first. Core 0
-// starting its part late moves the split toward core 1.
-static void test_end_async(void) {
-  enum { N = 300 };
-  static gfx3d_sprite_t sp[N];
-  static uint16_t want[W * H], got[W * H];
-  spr_make(sp, N);
-  gfx3d_t *g = gfx3d_new(W, H);
-  spr_images(g);
-  gfx3d_mesh_t *m = gfx3d_mesh_alloc(4, 2);
-  const float q[12] = {-3, -1, -8, 3, -1, -8, 3, 2, -12, -3, 2, -12};
-  memcpy(m->xyz, q, sizeof q);
-  const uint16_t idx[6] = {0, 1, 2, 0, 2, 3};
-  memcpy(m->idx, idx, sizeof idx);
-  m->color[0] = 0xF800;
-  m->color[1] = 0x07E0;
-  CHECK(gfx3d_mesh_finish(m) == NULL);
-  gfx3d_set_fog(g, true, 3, 70, 0x4A69);
-  gfx3d_set_sprite_fog(g, true);
-  const float cam[3] = {0.5f, 1.0f, 3.0f}, id[9] = {1, 0, 0, 0, 1, 0, 0, 0, 1};
-  gfx3d_set_camera(g, cam, 0.15f, -0.05f, 0.0f);
-  gfx3d_par_set_modes(GFX3D_PAR_COLS, GFX3D_PAR_COLS);
-#define SCENE(fb)                                    \
-  do {                                               \
-    gfx3d_begin(g, true, 0x1234);                    \
-    gfx3d_draw(g, m, id, ORIGIN, 1, 0, false);       \
-    CHECK(gfx3d_draw_sprites(g, sp, N, 0.25f) > 100); \
-  } while (0)
-  s_lent_bytes = sizeof s_lent;
-  s_par_take = false;
-  gfx3d_target_t t = spr_target(g, want);
-  SCENE(want);
-  gfx3d_end(g, &t);
-  const gfx3d_stats_t one = *gfx3d_get_stats(g);
-  for (int k = 0; k < 4; k++) {
-    s_stack_take = (k & 1) != 0;
-    s_par_take = true;
-    s_par_local = (k & 2) != 0;
-    memset(got, 0, sizeof got);
-    t = spr_target(g, got);
-    SCENE(got);
-    s_par_posts = s_par_joins = 0;
-    gfx3d_end_async(g, &t);
-    CHECK_EQ_INT(s_par_posts, 1);
-    CHECK_EQ_INT(s_par_joins, 0);  // core 0's part waits for gfx3d_wait
-    gfx3d_wait(g);
-    CHECK_EQ_INT(s_par_joins, 1);
-    gfx3d_wait(g);
-    CHECK_EQ_INT(s_par_joins, 1);  // nothing left to wait for
-    const gfx3d_stats_t *const st = gfx3d_get_stats(g);
-    CHECK_EQ_INT(st->drawn, one.drawn);
-    CHECK_EQ_INT(st->sprites, one.sprites);
-    CHECK_EQ_INT(st->pixels, one.pixels);
-    CHECK(memcmp(want, got, sizeof want) == 0);
-  }
-  // Declined by the second core: drawn whole by gfx3d_end_async itself.
-  s_par_take = false;
-  memset(got, 0, sizeof got);
-  SCENE(got);
-  s_par_posts = s_par_joins = 0;
-  gfx3d_end_async(g, &t);
-  CHECK(memcmp(want, got, sizeof want) == 0);
-  gfx3d_wait(g);
-  CHECK_EQ_INT(s_par_joins, 0);
-  // A call on the context while its scene is pending finishes it first.
-  s_par_take = true;
-  memset(got, 0, sizeof got);
-  SCENE(got);
-  s_par_joins = 0;
-  gfx3d_end_async(g, &t);
-  const gfx3d_stats_t *const st = gfx3d_get_stats(g);
-  CHECK_EQ_INT(s_par_joins, 1);
-  CHECK_EQ_INT(st->pixels, one.pixels);
-  CHECK(memcmp(want, got, sizeof want) == 0);
-  SCENE(got);
-  s_par_joins = 0;
-  gfx3d_end_async(g, &t);
-  gfx3d_begin(g, true, 0x1234);
-  CHECK_EQ_INT(s_par_joins, 1);
-  gfx3d_end(g, &t);
-  // Late: core 0 begins its part long after the post, so the split gives it fewer columns.
-  s_par_local = false;  // the second core's part ran there: its time counts
-  s_par_step = 100;
-  uint32_t u0, u1;
-  float before, after;
-  for (int i = 0; i < 4; i++) {
-    SCENE(got);
-    gfx3d_end(g, &t);
-  }
-  gfx3d_par_last(&u0, &u1, &before);
-  for (int i = 0; i < 6; i++) {
-    SCENE(got);
-    gfx3d_end_async(g, &t);
-    s_par_clock += 200000;  // the app's work in between
-    gfx3d_wait(g);
-  }
-  gfx3d_par_last(&u0, &u1, &after);
-  CHECK(before > 0.3f);
-  CHECK(after < before - 0.15f);
-  CHECK(after >= 0.04f);
-#undef SCENE
-  s_par_step = 0;
-  s_par_take = s_par_local = false;
-  s_lent_bytes = 0;
-  s_stack_take = false;
-  gfx3d_par_set_modes(GFX3D_PAR_COLS, GFX3D_PAR_COLS);
-  gfx3d_mesh_free(m);
-  gfx3d_free(g);
-}
-
 // The textured scenes split, by rows and by columns: the same stats and the same pixels. A
 // span the split cuts keeps the scene's stretches (tex_cut_span), so a column split is exact; a
 // row split starts a triangle's steps afresh at its row, which could move a pixel's colour or
@@ -5416,7 +5303,6 @@ int main(void) {
   test_end_stack_changes_nothing();
   test_sprite_indexed_images_change_nothing();
   test_par_split();
-  test_end_async();
   test_par_split_textured();
   test_sprite_index_alloc_failure();
   test_sprite_tiny_fast_path();
