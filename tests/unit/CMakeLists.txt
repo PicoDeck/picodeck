@@ -158,6 +158,13 @@ picodeck_unit_test(test_gfx3d SOURCES ${SRC}/os/gfx3d.c INCLUDES ${SRC}/drivers
                    DEFINES GFX3D_MALLOC=gfx3d_test_malloc GFX3D_FREE=free GFX3D_TEST)
 target_link_libraries(test_gfx3d PRIVATE m)
 target_compile_options(test_gfx3d PRIVATE -ffp-contract=off -Wdouble-promotion)
+# sdk/host: the app-facing gfx3d table (gfx3d_api.c) on the host, for apps' own tests.
+picodeck_unit_test(test_gfx3d_host SOURCES ${SRC}/os/gfx3d.c ${SRC}/os/gfx3d_api.c
+                   ${PICODECK_ROOT}/sdk/host/gfx3d_host.c
+                   INCLUDES ${SRC}/drivers ${PICODECK_ROOT}/sdk/host
+                   DEFINES GFX3D_MALLOC=malloc GFX3D_FREE=free)
+target_link_libraries(test_gfx3d_host PRIVATE m)
+target_compile_options(test_gfx3d_host PRIVATE -ffp-contract=off)
 # picocalc.chargrid core (src/os/chargrid*.c) over host malloc.
 picodeck_unit_test(test_chargrid SOURCES ${SRC}/os/chargrid.c ${SRC}/os/chargrid_shapes.c
                    ${SRC}/os/color256.c ${SRC}/os/chargrid_text.c ${SRC}/os/text_wrap.c

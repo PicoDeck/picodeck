@@ -361,3 +361,11 @@ while true do
     disp.flush()
 end
 ```
+
+## Testing on the host
+
+A native app can put its frames through the real renderer on a PC: `sdk/host/` builds the same
+table the app gets as `api->gfx3d` (`gfx3d_api.c` over `gfx3d.c`) and draws into a buffer the app's
+test owns. Include `sdk/host/gfx3d_host.mk` from the app's Makefile, call
+`gfx3d_host_target(fb, 320, 320)`, and pass `gfx3d_host_api()` where the app passes `api->gfx3d`.
+Stats and pixels match the device; timing does not. See `sdk/host/README.md`.
