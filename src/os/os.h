@@ -891,6 +891,13 @@ typedef struct {
 //   that is no image or a size that is not positive is skipped uncounted; a position
 //   off the view, not finite included, counts as culled.
 // end: the fill, then the scene.
+// drawMeshAt(m, rot, pos, scale, depth) (API version 13): drawMesh with the whole call
+//   painted at one depth, `depth` in world units in front of the eye, whatever its
+//   triangles' own: they sort far to near among themselves and take that depth's place in
+//   the painter's order, after what is already there. Drawing a level a cell or a room a
+//   call, far to near, each at its distance, paints it in the order given, where sorting
+//   each triangle by its centre can put a large far floor over a small near step. Sprites
+//   and drawMesh calls still sort by their own depths around it.
 // getStats: what the scene came to, from begin up to now. tris_in triangles submitted,
 //   culled dropped (frustum, back face, off screen, sprites too), clipped cut by the
 //   near plane, drawn rasterised, sprites rasterised, overflow past the capacity, pixels
@@ -934,6 +941,9 @@ typedef struct {
     int    (*drawSprites)(pc3d_t g, const pc3d_sprite_t *s, int n, float bias);
     void   (*end)(pc3d_t g);                     // draws into the back buffer, honours the clip rect
     void   (*getStats)(pc3d_t g, pc3d_stats_t *out);
+    // --- API version 13 (check api->version >= 13 first) ---
+    void   (*drawMeshAt)(pc3d_t g, pc3dmesh_t m, const float rot[9], const float pos[3],
+                         float scale, float depth);
 } picocalc_gfx3d_t;
 
 // --- The complete OS API struct ---------------------------------------------
@@ -972,6 +982,7 @@ typedef struct PicoCalcAPI {
                                              // 10=gamepad->getAxis (AXIS_*)
                                              // 11=gfx3d, sys->getFirmwareId/getClockKhz/resetIdleTimer
                                              // 12=sys->openFile/openedFile/wasReturned
+                                             // 13=gfx3d->drawMeshAt
     // --- API version 9: fields after `version` (check it first) ---
     const picocalc_gamepad_t     *gamepad;     // logical gamepad (PAD_*)
     // --- API version 11 ---

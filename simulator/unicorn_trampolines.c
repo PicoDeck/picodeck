@@ -696,6 +696,7 @@ enum {
     SLOT_GFX3D_DRAW_SPRITES,
     SLOT_GFX3D_END,
     SLOT_GFX3D_GET_STATS,
+    SLOT_GFX3D_DRAW_MESH_AT,  // API v13
     SLOT_GFX3D_TABLE_END,
 
     SLOT_TOTAL_COUNT = SLOT_GFX3D_TABLE_END,
@@ -3300,6 +3301,17 @@ static void tramp_gfx3d_draw_mesh(uc_engine *uc) {
                              u32_as_float(read_stack_arg(uc, 1)));
 }
 
+static void tramp_gfx3d_draw_mesh_at(uc_engine *uc) {
+    pc3d_t g = handle_unwrap(read_reg(uc, UC_ARM_REG_R0));
+    pc3dmesh_t m = handle_unwrap(read_reg(uc, UC_ARM_REG_R1));
+    uint32_t prot = read_reg(uc, UC_ARM_REG_R2);
+    float rot[9], pos[3];
+    if (g && m && (!prot || guest_read(uc, prot, rot, sizeof rot)) &&
+        guest_read(uc, read_reg(uc, UC_ARM_REG_R3), pos, sizeof pos))
+        g_gfx3d_api.drawMeshAt(g, m, prot ? rot : NULL, pos, u32_as_float(read_stack_arg(uc, 0)),
+                               u32_as_float(read_stack_arg(uc, 1)));
+}
+
 // A piece at a time, however many the app says it has: filing them in pieces files the same
 // sprites in the same order.
 static void tramp_gfx3d_draw_sprites(uc_engine *uc) {
@@ -3730,6 +3742,7 @@ void unicorn_tramp_init(uc_engine *uc) {
     s_dispatch[SLOT_GFX3D_DRAW_SPRITES]   = tramp_gfx3d_draw_sprites;
     s_dispatch[SLOT_GFX3D_END]            = tramp_gfx3d_end;
     s_dispatch[SLOT_GFX3D_GET_STATS]      = tramp_gfx3d_get_stats;
+    s_dispatch[SLOT_GFX3D_DRAW_MESH_AT]   = tramp_gfx3d_draw_mesh_at;
 }
 
 // The API calls that put pixels in the back buffer.
@@ -3986,9 +3999,9 @@ void unicorn_build_api_struct(uc_engine *uc, uint32_t api_base, uint32_t tramp_b
     write32(uc, api_base + 64, video_addr);
     write32(uc, api_base + 68, modplayer_addr);
     write32(uc, api_base + 72, zip_addr);
-    write32(uc, api_base + 76, 12);  // version = 12 (sys->openFile/openedFile/wasReturned; 11 = gfx3d, sys->getFirmwareId/getClockKhz/resetIdleTimer; 10 = gamepad->getAxis; 9 = gamepad; 8 = http->setInsecure, tcp->connectEx; matches src/main.c g_api.version)
+    write32(uc, api_base + 76, 13);  // version = 13 (gfx3d->drawMeshAt; 12 = sys->openFile/openedFile/wasReturned; 11 = gfx3d, sys->getFirmwareId/getClockKhz/resetIdleTimer; 10 = gamepad->getAxis; 9 = gamepad; 8 = http->setInsecure, tcp->connectEx; matches src/main.c g_api.version)
     write32(uc, api_base + 80, gamepad_addr);
     write32(uc, api_base + 84, gfx3d_addr);
 
-    printf("[UNICORN] PicoCalcAPI struct at 0x%08x, version=12\n", api_base);
+    printf("[UNICORN] PicoCalcAPI struct at 0x%08x, version=13\n", api_base);
 }

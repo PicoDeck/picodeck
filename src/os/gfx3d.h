@@ -241,6 +241,14 @@ void gfx3d_draw_xf(gfx3d_t *g, const gfx3d_mesh_t *m, const gfx3d_xform_t *xf,
 // vertices' scratch memory, the whole mesh counts as overflow.
 void gfx3d_draw_tmesh(gfx3d_t *g, const gfx3d_tmesh_t *m, const float rot[9],
                       const float pos[3], float scale, float bias);
+// gfx3d_draw_tmesh with the whole call painted at one depth, `depth` (in front of the eye, in
+// world units), whatever its triangles' own: they sort far to near among themselves and take
+// that depth's place among the scene's records, after those already filed there. A level
+// drawn a cell (or a room) a call, far to near, each at its distance, paints in the order
+// given, where sorting each triangle by its centroid can put a large far floor over a small
+// near step. Sprites and other meshes still sort by their own depths around it.
+void gfx3d_draw_tmesh_at(gfx3d_t *g, const gfx3d_tmesh_t *m, const float rot[9],
+                         const float pos[3], float scale, float depth);
 // Scenery centred on the camera: rotation only, no fog, never far-culled,
 // drawn first, in submission order.
 void gfx3d_draw_background(gfx3d_t *g, const gfx3d_mesh_t *m);

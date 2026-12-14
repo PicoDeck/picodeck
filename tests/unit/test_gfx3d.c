@@ -2553,6 +2553,87 @@ static void tg_ground(float x0, float z0, float x1, float z1) {
     }
 }
 
+// gfx3d_draw_tmesh_at (SDK change #4): the whole call is painted at the depth the caller
+// gives, so a game that submits its level far to near paints it in that order, while other
+// meshes and sprites still sort by their own depth.
+static void test_tmesh_draw_at(void) {
+  gfx3d_t *g = gfx3d_new(W, H);
+  const int slot = tex_solid(g, 0, NEUTRAL);
+  const uint8_t ff = GFX3D_UNLIT | GFX3D_NO_FOG;
+  const uint16_t tr = tm_expect(NEUTRAL, RED), tb = tm_expect(NEUTRAL, BLUE);
+  gfx3d_tmesh_t *near_t = tm_square(0, 0, world_of_px(100, 5), -5, 1, RED, slot, 0);
+  gfx3d_tmesh_t *far_t = tm_square(0, 0, world_of_px(100, 40), -40, 1, BLUE, slot, 0);
+  gfx3d_mesh_t *mid_f = square(world_of_px(100, 10), -10, GREEN, ff);
+
+  // By their own depths the near square wins, in either order of submission.
+  gfx3d_begin(g, true, BG);
+  gfx3d_draw_tmesh(g, near_t, NULL, ORIGIN, 1, 0);
+  gfx3d_draw_tmesh(g, far_t, NULL, ORIGIN, 1, 0);
+  render(g);
+  CHECK_EQ_U32(px(160, 160), tr);
+  // At the depths given, the far square is painted last when it is said to be nearer.
+  gfx3d_begin(g, true, BG);
+  gfx3d_draw_tmesh_at(g, near_t, NULL, ORIGIN, 1, 50.0f);
+  gfx3d_draw_tmesh_at(g, far_t, NULL, ORIGIN, 1, 2.0f);
+  render(g);
+  CHECK_EQ_U32(px(160, 160), tb);
+  // At one depth given, the order of submission: the later call paints over.
+  gfx3d_begin(g, true, BG);
+  gfx3d_draw_tmesh_at(g, far_t, NULL, ORIGIN, 1, 7.0f);
+  gfx3d_draw_tmesh_at(g, near_t, NULL, ORIGIN, 1, 7.0f);
+  render(g);
+  CHECK_EQ_U32(px(160, 160), tr);
+  gfx3d_begin(g, true, BG);
+  gfx3d_draw_tmesh_at(g, near_t, NULL, ORIGIN, 1, 7.0f);
+  gfx3d_draw_tmesh_at(g, far_t, NULL, ORIGIN, 1, 7.0f);
+  render(g);
+  CHECK_EQ_U32(px(160, 160), tb);
+  // Other meshes keep their own depth: the flat square at 10 goes over a mesh given 20, and
+  // under one given 3, whatever the order of submission.
+  for (int o = 0; o < 2; o++) {
+    gfx3d_begin(g, true, BG);
+    if (o) gfx3d_draw(g, mid_f, ID, ORIGIN, 1, 0, false);
+    gfx3d_draw_tmesh_at(g, near_t, NULL, ORIGIN, 1, 20.0f);
+    if (!o) gfx3d_draw(g, mid_f, ID, ORIGIN, 1, 0, false);
+    render(g);
+    CHECK_EQ_U32(px(160, 160), GREEN);
+    gfx3d_begin(g, true, BG);
+    if (o) gfx3d_draw(g, mid_f, ID, ORIGIN, 1, 0, false);
+    gfx3d_draw_tmesh_at(g, far_t, NULL, ORIGIN, 1, 3.0f);
+    if (!o) gfx3d_draw(g, mid_f, ID, ORIGIN, 1, 0, false);
+    render(g);
+    CHECK_EQ_U32(px(160, 160), tb);
+  }
+
+  // A mesh cut by the near plane: its pieces go at the depth given too. A ground quad under
+  // the eye, and the flat square at 10 over the middle of the view.
+  static const float quad[8] = {-40, 6, 40, 6, 40, -40, -40, -40};
+  static const uint16_t quad_idx[6] = {0, 1, 2, 0, 2, 3};
+  static const uint16_t vcol[4] = {RED, RED, RED, RED};
+  gfx3d_tmesh_t *ground = ground_tmesh(quad, vcol, 4, quad_idx, 2, slot, 0, 1.0f);
+  const float eye[3] = {0, 1, 0};
+  gfx3d_set_camera(g, eye, 0, 0, 0);
+  gfx3d_begin(g, true, BG);
+  gfx3d_draw(g, mid_f, ID, ORIGIN, 1, 0, false);
+  gfx3d_draw_tmesh_at(g, ground, NULL, ORIGIN, 1, 1.0f);
+  render(g);
+  const uint16_t ground_px = px(160, 200);
+  CHECK(ground_px != GREEN && ground_px != BG);
+  CHECK(gfx3d_get_stats(g)->clipped > 0);
+  gfx3d_begin(g, true, BG);
+  gfx3d_draw_tmesh_at(g, ground, NULL, ORIGIN, 1, 100.0f);
+  gfx3d_draw(g, mid_f, ID, ORIGIN, 1, 0, false);
+  render(g);
+  CHECK_EQ_U32(px(160, 200), GREEN);
+  CHECK_EQ_U32(px(160, 290), ground_px);  // below the square, the ground still draws
+
+  gfx3d_tmesh_free(ground);
+  gfx3d_tmesh_free(near_t);
+  gfx3d_tmesh_free(far_t);
+  gfx3d_mesh_free(mid_f);
+  gfx3d_free(g);
+}
+
 static void test_tmesh_no_cracks(void) {
   gfx3d_t *g = gfx3d_new(W, H);
   const int slot = tex_solid(g, 0, NEUTRAL);
@@ -5125,6 +5206,7 @@ int main(void) {
   test_tex_scene_crc();
   test_tmesh_new_copies();
   test_tmesh_mixed_painter_order();
+  test_tmesh_draw_at();
   test_tmesh_stats();
   test_tmesh_near_clip();
   test_tmesh_cut_goes_as_whole();

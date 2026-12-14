@@ -206,6 +206,7 @@ The `api->version` field indicates which additions are present:
 - `10` — `api->gamepad->getAxis` (`AXIS_*`: analog sticks and triggers)
 - `11` — `api->gfx3d` (textured 3D renderer); `sys->getFirmwareId`, `sys->getClockKhz`, `sys->resetIdleTimer`
 - `12` — `sys->openFile`, `sys->openedFile`, `sys->wasReturned` (opening files)
+- `13` — `gfx3d->drawMeshAt` (a mesh painted at the depth the app gives: level geometry in the app's own order)
 
 #### Which firmware has which version
 

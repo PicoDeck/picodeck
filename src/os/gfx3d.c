@@ -211,6 +211,10 @@ struct gfx3d {
   gfx3d_vert_t *verts;  // vcap vertices, when the lent SRAM is not available
   int vcap;
   gfx3d_order_t *order;  // sort_as_one scratch
+  // While a gfx3d_draw_tmesh_at call runs: its triangles, gathered to sort far to near and file
+  // at the depth given (at_order NULL the rest of the time).
+  gfx3d_order_t *at_order;
+  int at_n, at_cap;
   int ocap;
   gfx3d_stats_t stats;
   // Made at the first textured draw: a scene with none has nothing here.
@@ -1321,6 +1325,18 @@ __attribute__((always_inline)) static inline uint16_t tmesh_kind(unsigned flags,
   return (uint16_t)(REC_TEX | ((flags & GFX3D_TM_BLEND) ? REC_TEX_BLEND : 0u) | slot);
 }
 
+// Files a textured record in bucket b, or, inside a gfx3d_draw_tmesh_at call, gathers it with
+// its own depth to sort and file at the call's depth.
+static inline void tm_link(gfx3d_t *g, int b, int ri, float depth) {
+  if (g->at_order && g->at_n < g->at_cap) {
+    g->at_order[g->at_n].depth = depth;
+    g->at_order[g->at_n].rec = (uint16_t)ri;
+    g->at_n++;
+    return;
+  }
+  link_rec(g, b, ri, REC_OTHER);
+}
+
 // A triangle the near plane cuts, as clip_near does it and to the same points, so that it
 // has the flat path's outline: each crossing is interpolated from its inside end, so two
 // triangles sharing the edge get the same one, in position, uv and colour alike. The fan's
@@ -1413,22 +1429,30 @@ __attribute__((noinline)) GFX3D_TEX_FUNC static void tmesh_cut(gfx3d_t *g, const
     r->color = tmesh_kind(fl, slot);
     x->mesh = NULL;
     x->tri = (uint16_t)g->nfan++;
-    link_rec(g, bucket, ri, REC_OTHER);
+    tm_link(g, bucket, ri, depth);
   }
 }
 
 // As process_mesh: everything the loops read from g and m is a local first. Which way a
 // triangle faces comes from its screen area, as a mesh of this kind has no planes.
+// at: the call is one unit at at_depth (gfx3d_draw_tmesh_at): its triangles, near-plane pieces
+// included (at most two a triangle), sort far to near among themselves and file in at_depth's
+// bucket, after what is already there.
 GFX3D_TEX_FUNC static void process_tmesh(gfx3d_t *g, const gfx3d_tmesh_t *m, const float a[9],
-                                         const float t[3], float bias) {
+                                         const float t[3], float bias, bool at, float at_depth) {
   const int nverts = m->nverts, ntris = m->ntris;
   gfx3d_vert_t *scratch;
-  gfx3d_order_t *no_order;
+  gfx3d_order_t *order;
   const size_t vbytes = sizeof(gfx3d_tvert_t) * (size_t)nverts;
-  if (!get_scratch(g, (int)((vbytes + sizeof(gfx3d_vert_t) - 1u) / sizeof(gfx3d_vert_t)), 0, &scratch,
-                   &no_order)) {
+  if (!get_scratch(g, (int)((vbytes + sizeof(gfx3d_vert_t) - 1u) / sizeof(gfx3d_vert_t)),
+                   at ? 2 * ntris : 0, &scratch, &order)) {
     g->stats.overflow += (uint32_t)ntris;
     return;
+  }
+  if (at) {
+    g->at_order = order;
+    g->at_n = 0;
+    g->at_cap = 2 * ntris;
   }
   gfx3d_tvert_t *const vs = (gfx3d_tvert_t *)(void *)scratch;
   const float zn = g->znear, zf = g->zfar, zrange = zf - zn;
@@ -1522,13 +1546,21 @@ GFX3D_TEX_FUNC static void process_tmesh(gfx3d_t *g, const gfx3d_tmesh_t *m, con
       x->color[1] = vb->color;
       x->color[2] = vc->color;
     }
-    link_rec(g, bucket_of(zn, zrange, (da + db + dc) * (1.0f / 3.0f) + bias), ri, REC_OTHER);
+    const float depth = (da + db + dc) * (1.0f / 3.0f);
+    tm_link(g, bucket_of(zn, zrange, depth + bias), ri, depth);
   }
   g->stats.culled += culled;
+  if (at) {
+    qsort(order, (size_t)g->at_n, sizeof *order, order_cmp);
+    const int b = bucket_of(zn, zrange, at_depth);
+    for (int i = 0; i < g->at_n; i++) link_rec(g, b, order[i].rec, REC_OTHER);
+    g->at_order = NULL;
+  }
 }
 
-GFX3D_TEX_FUNC void gfx3d_draw_tmesh(gfx3d_t *g, const gfx3d_tmesh_t *m, const float rot[9],
-                                     const float pos[3], float scale, float bias) {
+GFX3D_TEX_FUNC static void draw_tmesh(gfx3d_t *g, const gfx3d_tmesh_t *m, const float rot[9],
+                                      const float pos[3], float scale, float bias, bool at,
+                                      float at_depth) {
   g->stats.tris_in += (uint32_t)m->ntris;
   float a[9], t[3], c[3];
   if (rot) {
@@ -1551,7 +1583,17 @@ GFX3D_TEX_FUNC void gfx3d_draw_tmesh(gfx3d_t *g, const gfx3d_tmesh_t *m, const f
     g->stats.overflow += (uint32_t)m->ntris;
     return;
   }
-  process_tmesh(g, m, a, t, bias);
+  process_tmesh(g, m, a, t, bias, at, at_depth);
+}
+
+GFX3D_TEX_FUNC void gfx3d_draw_tmesh(gfx3d_t *g, const gfx3d_tmesh_t *m, const float rot[9],
+                                     const float pos[3], float scale, float bias) {
+  draw_tmesh(g, m, rot, pos, scale, bias, false, 0.0f);
+}
+
+GFX3D_TEX_FUNC void gfx3d_draw_tmesh_at(gfx3d_t *g, const gfx3d_tmesh_t *m, const float rot[9],
+                                        const float pos[3], float scale, float depth) {
+  draw_tmesh(g, m, rot, pos, scale, 0.0f, true, depth);
 }
 
 // ── Rasterisation ───────────────────────────────────────────────────────────

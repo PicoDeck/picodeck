@@ -99,6 +99,10 @@ static void api_draw_mesh(pc3d_t g, pc3dmesh_t m, const float rot[9], const floa
                           float scale, float bias) {
   gfx3d_draw_tmesh((gfx3d_t *)g, (const gfx3d_tmesh_t *)m, rot, pos, scale, bias);
 }
+static void api_draw_mesh_at(pc3d_t g, pc3dmesh_t m, const float rot[9], const float pos[3],
+                             float scale, float depth) {
+  gfx3d_draw_tmesh_at((gfx3d_t *)g, (const gfx3d_tmesh_t *)m, rot, pos, scale, depth);
+}
 static int api_draw_sprites(pc3d_t g, const pc3d_sprite_t *s, int n, float bias) {
   return gfx3d_draw_sprites((gfx3d_t *)g, (const gfx3d_sprite_t *)s, n, bias);
 }
@@ -135,4 +139,5 @@ const picocalc_gfx3d_t g_gfx3d_api = {
     .drawSprites = api_draw_sprites,
     .end = api_end,
     .getStats = api_get_stats,
+    .drawMeshAt = api_draw_mesh_at,
 };
