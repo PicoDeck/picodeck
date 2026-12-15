@@ -1,4 +1,4 @@
-// The table behind api->gfx3d (API version 11): gfx3d.c as a native app calls it, built into
+// The table behind api->gfx3d (API version 11; drawMeshAt 13, imageAddIndexed 16): gfx3d.c as a native app calls it, built into
 // the firmware and the simulator alike. Nothing here but the handle types going through: each
 // entry is its own function, not a cast, since WebAssembly traps an indirect call whose type
 // differs at all. Only `end` does anything, finding the back buffer and the clip rect.
@@ -78,6 +78,10 @@ static void api_tex_scroll(pc3d_t g, int slot, float du, float dv) {
 static int api_image_add(pc3d_t g, int w, int h, uint16_t key, const uint16_t *pixels) {
   return gfx3d_image_add((gfx3d_t *)g, w, h, key, pixels);
 }
+static int api_image_add_indexed(pc3d_t g, int w, int h, uint16_t key, const uint8_t *idx,
+                                 const uint16_t *pal, int ncol) {
+  return gfx3d_image_add_indexed((gfx3d_t *)g, w, h, key, idx, pal, ncol);
+}
 static bool api_set_sky_image(pc3d_t g, int tex_slot, int horizon_row) {
   return gfx3d_set_sky_image((gfx3d_t *)g, tex_slot, horizon_row);
 }
@@ -140,4 +144,5 @@ const picocalc_gfx3d_t g_gfx3d_api = {
     .end = api_end,
     .getStats = api_get_stats,
     .drawMeshAt = api_draw_mesh_at,
+    .imageAddIndexed = api_image_add_indexed,
 };

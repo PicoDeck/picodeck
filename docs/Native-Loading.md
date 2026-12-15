@@ -208,6 +208,8 @@ The `api->version` field indicates which additions are present:
 - `12` — `sys->openFile`, `sys->openedFile`, `sys->wasReturned` (opening files)
 - `13` — `gfx3d->drawMeshAt` (a mesh painted at the depth the app gives: level geometry in the app's own order)
 - `14` — `gfx3d->imageAdd` holds 256 images in a context (64 before)
+- `15` — never released (a reverted experiment's `gfx3d->endAsync`): no firmware on the main line reports it
+- `16` — `gfx3d->imageAddIndexed` (an image handed as 8-bit indices and a palette); `imageAdd` keeps an image of at most 256 colours as indices only, about a byte a pixel
 
 #### Which firmware has which version
 
@@ -284,7 +286,8 @@ The things to know:
 - Textures and images belong to the context, and meshes to no context: a mesh's texture slots are read in the context that draws it. `destroy` leaves your meshes alive.
 - An app normally has one context. A second works, but the two share about 24 KB of fast memory for a scene's records, and alternating them copies it at each `begin`. Playing an MP3 takes that memory for the rest of the run ([Writing Fast Apps](Writing-Fast-Apps.md)).
 - Whatever you still hold when `picodeck_main` returns is freed, a scene left open included.
-- **An image of at most 256 colours costs about a byte a pixel.** `imageAdd` keeps it only as 8-bit palette indices: `w * h` bytes (plus 1 when that is odd) and 2 bytes a colour, about half its RGB565 size, in one block allocated by `imageAdd` itself. Its sprites read half the memory RGB565 would, which made the frames over a benchmark valley's flower bed 12% shorter. An image of more colours keeps its RGB565 pixels, `w * h * 2` bytes. Drawing allocates nothing.
+- **An image of at most 256 colours costs about a byte a pixel.** `imageAdd` keeps it only as 8-bit palette indices: `w * h` bytes (plus 1 when that is odd) and 2 bytes a colour, about half its RGB565 size, in one block allocated by `imageAdd` itself. Its sprites read half the memory RGB565 would, which made the frames over a benchmark valley's flower bed 12% shorter. An image of more colours keeps its RGB565 pixels, `w * h * 2` bytes. Drawing allocates nothing. Before version 16 the same image cost `w * h * 2` bytes when added and about `w * h * 3` once drawn.
+- **Art already held as indices** goes in with `imageAddIndexed(g, w, h, key, idx, pal, ncol)` (version 16): pixel `i` is `pal[idx[i]]`, `ncol` 1 to 256 colours, `key` a colour as for `imageAdd`. It is the image `imageAdd` would make of those pixels, held the same way, without building an RGB565 copy first.
 - **Small sprites are cheap.** A sprite of at most 2 × 2 pixels on screen skips the blitter's setup and draws the same pixels, so thousands of far trees or flowers cost little more than their filing.
 
 #### Reflections

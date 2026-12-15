@@ -153,6 +153,13 @@ def test_gfx3d_draws_expected_pixels(target):
 
 
 @pytest.mark.both
+def test_gfx3d_image_add_indexed_draws_the_same(target):
+    """The sprite's image from imageAddIndexed (API 16): its ring and keyed middle as imageAdd's."""
+    screen = _draw_mode(target, "draw_indexed")
+    _assert_pixels(screen, {(262, 56): _split(SPR_COLOR), (280, 40): CLEAR, (60, 160): CLEAR})
+
+
+@pytest.mark.both
 def test_gfx3d_stats_logged(target):
     cursor = target.log_cursor()
     lines = _start(target, "draw")
@@ -519,6 +526,7 @@ def test_gfx3d_calls(target):
                  "PROBE tex bad=-1,-1,-1,-1,-1",
                  "PROBE tex first=0 mips=1",
                  "PROBE img bad=-1,-1,-1 first=0",
+                 "PROBE imgidx bad=-1,-1,-1,-1,-1 next=1",
                  "PROBE mesh good=1 bad=0,0,0,0",
                  "PROBE sprites none=0,0",
                  "PROBE sprites many=699"):

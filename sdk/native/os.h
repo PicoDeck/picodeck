@@ -26,7 +26,7 @@ extern "C" {
 // The API version this header describes. A program built against it can still
 // run on older firmware, so test api->version at run time before using anything
 // newer than that firmware has (see the version comment in PicoCalcAPI below).
-#define PICODECK_API_VERSION 14
+#define PICODECK_API_VERSION 16
 
 // --- sys->openFile (API version 12) -----------------------------------------
 // flags for openFile, and its error returns (0 is accepted). Same values as
@@ -947,6 +947,11 @@ typedef struct {
 //   that is no image or a size that is not positive is skipped uncounted; a position
 //   off the view, not finite included, counts as culled.
 // end: the fill, then the scene.
+// imageAddIndexed(w, h, key, idx, pal, ncol) (API version 16): imageAdd for an image held as
+//   8-bit indices: pixel i is pal[idx[i]], ncol (1..256) RGB565 colours, every index below
+//   ncol. The same image as imageAdd of those pixels with that key (key a colour, 0: none),
+//   held the same way (only the colours used, each once), with no RGB565 copy made on the
+//   way. -1 as imageAdd's, and for an index past the palette.
 // drawMeshAt(m, rot, pos, scale, depth) (API version 13): drawMesh with the whole call
 //   painted at one depth, `depth` in world units in front of the eye, whatever its
 //   triangles' own: they sort far to near among themselves and take that depth's place in
@@ -1000,6 +1005,9 @@ typedef struct {
     // --- API version 13 (check api->version >= 13 first) ---
     void   (*drawMeshAt)(pc3d_t g, pc3dmesh_t m, const float rot[9], const float pos[3],
                          float scale, float depth);
+    // --- API version 16 (check api->version >= 16 first) ---
+    int    (*imageAddIndexed)(pc3d_t g, int w, int h, uint16_t key, const uint8_t *idx,
+                              const uint16_t *pal, int ncol);
 } picocalc_gfx3d_t;
 
 // --- The complete OS API struct ---------------------------------------------
@@ -1040,6 +1048,10 @@ typedef struct PicoCalcAPI {
                                              // 12=sys->openFile/openedFile/wasReturned
                                              // 13=gfx3d->drawMeshAt
                                              // 14=gfx3d: 256 images (imageAdd)
+                                             // 15: never in a release (a reverted
+                                             //   experiment's gfx3d->endAsync)
+                                             // 16=gfx3d->imageAddIndexed; imageAdd keeps
+                                             //   an image of <= 256 colours as indices
     // --- API version 9: fields after `version` (check it first) ---
     const picocalc_gamepad_t     *gamepad;     // logical gamepad (PAD_*)
     // --- API version 11 ---

@@ -200,6 +200,17 @@ static int sprite_image(pc3d_t g) {
     return G->imageAdd(g, 8, 8, KEY, px);
 }
 
+// The same image through imageAddIndexed (API version 16): a palette with the ring's colour
+// twice, the key's, and one no pixel uses.
+static int sprite_image_indexed(pc3d_t g) {
+    static const uint16_t pal[4] = {0x1234u, SPR_COLOR, KEY, SPR_COLOR};
+    uint8_t idx[64];
+    for (int y = 0; y < 8; y++)
+        for (int x = 0; x < 8; x++)
+            idx[y * 8 + x] = (x >= 2 && x < 6 && y >= 2 && y < 6) ? 2 : (uint8_t)(1 + 2 * (x & 1));
+    return G->imageAddIndexed(g, 8, 8, KEY, idx, pal, 4);
+}
+
 static void draw_mesh(pc3d_t g, pc3dmesh_t m) {
     G->drawMesh(g, m, NULL, ZERO, 1.0f, 0.0f);
 }
@@ -208,10 +219,10 @@ static void draw_mesh(pc3d_t g, pc3dmesh_t m) {
 
 // A texture on a quad over x, y 80..240, one texel 40 px across, and a sprite over
 // 260..300 x 20..60. Returned so the leak modes can skip the free.
-static pc3d_t scene(pc3dmesh_t *mesh) {
+static pc3d_t scene_ex(pc3dmesh_t *mesh, bool indexed) {
     pc3d_t g = context(0);
     const int tex = G->texAdd(g, 2, 2, 1, TEX4);
-    const int img = sprite_image(g);
+    const int img = indexed ? sprite_image_indexed(g) : sprite_image(g);
     pc3dmesh_t m = quad(-1.0f, -1.0f, 1.0f, 1.0f, -2.0f, (uint8_t)tex, 0, NEUTRAL);
     const pc3d_sprite_t s = {1.5f, 1.5f, -2.0f, 0.5f, (uint32_t)img};
     G->begin(g, true, CLEAR_COLOR);
@@ -222,10 +233,11 @@ static pc3d_t scene(pc3dmesh_t *mesh) {
     *mesh = m;
     return g;
 }
+static pc3d_t scene(pc3dmesh_t *mesh) { return scene_ex(mesh, false); }
 
-static void mode_draw(void) {
+static void mode_draw_ex(bool indexed) {
     pc3dmesh_t m;
-    pc3d_t g = scene(&m);
+    pc3d_t g = scene_ex(&m, indexed);
     log_stats(g);
     p("PROBE version=%d", (int)A->version);
     p("PROBE firmware=%s", A->sys->getFirmwareId());
@@ -235,6 +247,17 @@ static void mode_draw(void) {
     hold();
     G->meshFree(m);
     G->destroy(g);
+}
+static void mode_draw(void) { mode_draw_ex(false); }
+
+// mode_draw with its sprite from imageAddIndexed (API version 16): the same picture.
+static void mode_draw_indexed(void) {
+    if (A->version < 16) {
+        p("PROBE version=%d", (int)A->version);
+        done();
+        return;
+    }
+    mode_draw_ex(true);
 }
 
 // Everything left behind, for the loader.
@@ -507,6 +530,13 @@ static void mode_calls(void) {
     p("PROBE tex first=%d mips=%d", first_tex, mip_tex);
     p("PROBE img bad=%d,%d,%d first=%d", G->imageAdd(g, 0, 2, 0, px), G->imageAdd(g, 2, 1025, 0, px),
       G->imageAdd(g, 2, 2, 0, NULL), G->imageAdd(g, 2, 2, 0, px));
+    if (A->version >= 16) {  // an index past the palette, none, too many, no indices, no width
+        static const uint8_t ix[4] = {0, 1, 2, 1};
+        p("PROBE imgidx bad=%d,%d,%d,%d,%d next=%d", G->imageAddIndexed(g, 2, 2, 0, ix, px, 2),
+          G->imageAddIndexed(g, 2, 2, 0, ix, px, 0), G->imageAddIndexed(g, 2, 2, 0, ix, px, 257),
+          G->imageAddIndexed(g, 2, 2, 0, NULL, px, 3), G->imageAddIndexed(g, 0, 2, 0, ix, px, 3),
+          G->imageAddIndexed(g, 2, 2, 0, ix, px, 3));
+    }
 
     // A description with one thing wrong each.
     const float xyz[9] = {-1.0f, -1.0f, -2.0f, 1.0f, -1.0f, -2.0f, 0.0f, 1.0f, -2.0f};
@@ -589,6 +619,7 @@ static void mode_idle(bool reset) {
 
 __attribute__((noinline)) static void run_mode(const char *m) {
     if (is(m, "draw")) mode_draw();
+    else if (is(m, "draw_indexed")) mode_draw_indexed();
     else if (is(m, "leak")) mode_leak();
     else if (is(m, "leak_midscene")) mode_leak_midscene();
     else if (is(m, "leak_mesh_first")) mode_leak_mesh_first();

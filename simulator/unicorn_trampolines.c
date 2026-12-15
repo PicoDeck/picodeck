@@ -697,6 +697,7 @@ enum {
     SLOT_GFX3D_END,
     SLOT_GFX3D_GET_STATS,
     SLOT_GFX3D_DRAW_MESH_AT,  // API v13
+    SLOT_GFX3D_IMAGE_ADD_INDEXED,  // API v16
     SLOT_GFX3D_TABLE_END,
 
     SLOT_TOTAL_COUNT = SLOT_GFX3D_TABLE_END,
@@ -3218,6 +3219,28 @@ static void tramp_gfx3d_image_add(uc_engine *uc) {
     write_reg(uc, UC_ARM_REG_R0, (uint32_t)slot);
 }
 
+// The indices and the palette copied in, as far as their sizes go: the rest of the rules (an
+// index past the palette among them) are gfx3d_image_add_indexed's.
+static void tramp_gfx3d_image_add_indexed(uc_engine *uc) {
+    pc3d_t g = handle_unwrap(read_reg(uc, UC_ARM_REG_R0));
+    int w = (int)read_reg(uc, UC_ARM_REG_R1), h = (int)read_reg(uc, UC_ARM_REG_R2);
+    uint16_t key = (uint16_t)read_reg(uc, UC_ARM_REG_R3);
+    uint32_t idx = read_stack_arg(uc, 0), pal = read_stack_arg(uc, 1);
+    int ncol = (int)read_stack_arg(uc, 2);
+    int slot = -1;
+    if (g && idx && pal && w >= 1 && w <= 1024 && h >= 1 && h <= 1024 && ncol >= 1 &&
+        ncol <= 256) {
+        const size_t n = (size_t)w * (size_t)h;
+        uint8_t *ix = malloc(n);
+        uint16_t colours[256];
+        if (ix && guest_read(uc, idx, ix, n) &&
+            guest_read(uc, pal, colours, (size_t)ncol * sizeof colours[0]))
+            slot = g_gfx3d_api.imageAddIndexed(g, w, h, key, ix, colours, ncol);
+        free(ix);
+    }
+    write_reg(uc, UC_ARM_REG_R0, (uint32_t)slot);
+}
+
 static void tramp_gfx3d_set_sky_image(uc_engine *uc) {
     pc3d_t g = handle_unwrap(read_reg(uc, UC_ARM_REG_R0));
     bool ok = g && g_gfx3d_api.setSkyImage(g, (int)read_reg(uc, UC_ARM_REG_R1),
@@ -3743,6 +3766,7 @@ void unicorn_tramp_init(uc_engine *uc) {
     s_dispatch[SLOT_GFX3D_END]            = tramp_gfx3d_end;
     s_dispatch[SLOT_GFX3D_GET_STATS]      = tramp_gfx3d_get_stats;
     s_dispatch[SLOT_GFX3D_DRAW_MESH_AT]   = tramp_gfx3d_draw_mesh_at;
+    s_dispatch[SLOT_GFX3D_IMAGE_ADD_INDEXED] = tramp_gfx3d_image_add_indexed;
 }
 
 // The API calls that put pixels in the back buffer.
@@ -3932,7 +3956,7 @@ void unicorn_build_api_struct(uc_engine *uc, uint32_t api_base, uint32_t tramp_b
     uint32_t gamepad_count = SLOT_GAMEPAD_END - SLOT_GAMEPAD_GET_BUTTONS;
     sub_base = write_func_table(uc, sub_base, tramp_base, SLOT_GAMEPAD_GET_BUTTONS, gamepad_count);
 
-    // picocalc_gfx3d_t (21 function pointers: API v11)
+    // picocalc_gfx3d_t (23 function pointers: API v11, drawMeshAt v13, imageAddIndexed v16)
     uint32_t gfx3d_addr = sub_base;
     uint32_t gfx3d_count = SLOT_GFX3D_TABLE_END - SLOT_GFX3D_CREATE;
     sub_base = write_func_table(uc, sub_base, tramp_base, SLOT_GFX3D_CREATE, gfx3d_count);
@@ -3999,7 +4023,7 @@ void unicorn_build_api_struct(uc_engine *uc, uint32_t api_base, uint32_t tramp_b
     write32(uc, api_base + 64, video_addr);
     write32(uc, api_base + 68, modplayer_addr);
     write32(uc, api_base + 72, zip_addr);
-    write32(uc, api_base + 76, 14);  // version = 14 (gfx3d: 256 images; 13 = gfx3d->drawMeshAt; 12 = sys->openFile/openedFile/wasReturned; 11 = gfx3d, sys->getFirmwareId/getClockKhz/resetIdleTimer; 10 = gamepad->getAxis; 9 = gamepad; 8 = http->setInsecure, tcp->connectEx; matches src/main.c g_api.version)
+    write32(uc, api_base + 76, 16);  // version = 16 (gfx3d->imageAddIndexed; 15 never released; 14 = gfx3d: 256 images; 13 = gfx3d->drawMeshAt; 12 = sys->openFile/openedFile/wasReturned; 11 = gfx3d, sys->getFirmwareId/getClockKhz/resetIdleTimer; 10 = gamepad->getAxis; 9 = gamepad; 8 = http->setInsecure, tcp->connectEx; matches src/main.c g_api.version)
     write32(uc, api_base + 80, gamepad_addr);
     write32(uc, api_base + 84, gfx3d_addr);
 
