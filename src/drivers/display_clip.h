@@ -1069,16 +1069,32 @@ DISP_HOT DISP_SPRITE_AUX static __attribute__((noinline, unused)) uint32_t disp_
 // ── Images of palette indices (gfx3d's own sprite images) ───────────────────
 // The sprite blits above for an image held as 8-bit indices into a palette of RGB565 colours,
 // which gfx3d keeps for an image of at most 256: a texel is a byte, so the image fills half the
-// XIP cache lines it did. The same sampling, pixels and return as disp_blit_scaled_rect (fog
-// false) or disp_blit_scaled_rect_lut, and as the replaying blits for the _runs forms. kidx is the key's
-// index, or 256 and above for none (no key, or one the image does not use): the index is compared
-// where the colour was, so a keyed pixel reads no palette. pal is in the target's byte order (each
-// entry already disp_px'd) for the plain blits and in host order for the fogged ones, which look
-// each entry up in lut's tables.
+// XIP cache lines it did. The same sampling, pixels and return as disp_blit_scaled_rect,
+// disp_blit_scaled_rect_fog or disp_blit_scaled_rect_lut, and as the replaying blits for the _runs
+// forms. kidx is the key's index, or 256 and above for none (no key, or one the image does not
+// use): the index is compared where the colour was, so a keyed pixel reads no palette. What a
+// palette entry becomes is the mode's, a constant: DISP_IDX_PAL, pal in the target's byte order
+// (each entry already disp_px'd); DISP_IDX_LUT, pal in host order, each entry looked up in lut's
+// tables (disp_fog_lut); DISP_IDX_SWAP, host order, disp_px'd as it is drawn; DISP_IDX_FOG, host
+// order, mixed (disp_fog_px) and disp_px'd as it is drawn. The first two are the fast ones, for a
+// palette made for the frame; the other two draw from an image's own palette.
+#define DISP_IDX_PAL 0u
+#define DISP_IDX_LUT 1u
+#define DISP_IDX_SWAP 2u
+#define DISP_IDX_FOG 3u
+__attribute__((always_inline)) static inline uint16_t disp_idx_px(const uint16_t *pal, unsigned i,
+                                                                  const unsigned mode,
+                                                                  const uint16_t *lut, bool swap,
+                                                                  uint16_t fogc, unsigned level) {
+  return mode == DISP_IDX_LUT    ? disp_fog_lut_px(lut, pal[i])
+         : mode == DISP_IDX_SWAP ? disp_px(pal[i], swap)
+         : mode == DISP_IDX_FOG  ? disp_px(disp_fog_px(pal[i], fogc, level), swap)
+                                 : pal[i];
+}
 DISP_HOT static inline __attribute__((always_inline)) uint32_t disp_scaled_idx(
     uint16_t *fb, int stride, const disp_clip_t *c, int x, int y, const uint8_t *data, int img_w,
     int sx, int sy, int sw, int sh, int dst_w, int dst_h, unsigned kidx, const uint16_t *pal,
-    const bool fog, const uint16_t *lut) {
+    const unsigned mode, const uint16_t *lut, bool swap, uint16_t fogc, unsigned level) {
   if (!data || img_w <= 0 || sw <= 0 || sh <= 0 || dst_w <= 0 || dst_h <= 0)
     return 0;
   disp_span_t s;
@@ -1103,7 +1119,7 @@ DISP_HOT static inline __attribute__((always_inline)) uint32_t disp_scaled_idx(
       uint16_t *const e = row + s.w;
       for (; d < e; d++) {
         const unsigned i = *sp;
-        if (i != kidx) *d = fog ? disp_fog_lut_px(lut, pal[i]) : pal[i];
+        if (i != kidx) *d = disp_idx_px(pal, i, mode, lut, swap, fogc, level);
         sp += q;
         acc += rm;
         if (acc >= dw) { acc -= dw; sp++; }
@@ -1121,7 +1137,8 @@ DISP_HOT static inline __attribute__((always_inline)) uint32_t disp_scaled_idx(
 DISP_HOT static inline __attribute__((always_inline)) uint32_t disp_scaled_keyed_idx(
     uint16_t *fb, int stride, const disp_clip_t *c, int x, int y, const uint8_t *data, int img_w,
     int sx, int sy, int sw, int sh, int dst_w, int dst_h, unsigned kidx, const uint16_t *pal,
-    const bool fog, const uint16_t *lut, disp_run_t *runs, int cap) {
+    const unsigned mode, const uint16_t *lut, bool swap, uint16_t fogc, unsigned level,
+    disp_run_t *runs, int cap) {
   if (!data || img_w <= 0 || sw <= 0 || sh <= 0 || dst_w <= 0 || dst_h <= 0)
     return 0;
   disp_span_t s;
@@ -1157,7 +1174,7 @@ DISP_HOT static inline __attribute__((always_inline)) uint32_t disp_scaled_keyed
         }
         uint16_t *const first = d;
         do {  // a run of drawn pixels
-          *d = fog ? disp_fog_lut_px(lut, pal[i]) : pal[i];
+          *d = disp_idx_px(pal, i, mode, lut, swap, fogc, level);
           d++;
           sp += q;
           acc += rm;
@@ -1178,13 +1195,14 @@ DISP_HOT static inline __attribute__((always_inline)) uint32_t disp_scaled_keyed
   return (uint32_t)s.w * (uint32_t)s.h;
 }
 
-// The four, out of line, so that no caller's state competes with their loops for registers.
+// The four fast ones, out of line, so that no caller's state competes with their loops for
+// registers. The other modes' are gfx3d.c's (raster_sprite_own).
 DISP_HOT DISP_SPRITE_IDX(plain) static __attribute__((noinline, unused)) uint32_t
 disp_blit_scaled_rect_idx(uint16_t *fb, int stride, const disp_clip_t *c, int x, int y,
                           const uint8_t *data, int img_w, int sx, int sy, int sw, int sh,
                           int dst_w, int dst_h, unsigned kidx, const uint16_t *pal) {
   return disp_scaled_idx(fb, stride, c, x, y, data, img_w, sx, sy, sw, sh, dst_w, dst_h, kidx,
-                         pal, false, NULL);
+                         pal, DISP_IDX_PAL, NULL, false, 0, 0);
 }
 DISP_HOT DISP_SPRITE_IDX(lut) static __attribute__((noinline, unused)) uint32_t
 disp_blit_scaled_rect_idx_lut(uint16_t *fb, int stride, const disp_clip_t *c, int x, int y,
@@ -1192,7 +1210,7 @@ disp_blit_scaled_rect_idx_lut(uint16_t *fb, int stride, const disp_clip_t *c, in
                               int dst_w, int dst_h, unsigned kidx, const uint16_t *pal,
                               const uint16_t *lut) {
   return disp_scaled_idx(fb, stride, c, x, y, data, img_w, sx, sy, sw, sh, dst_w, dst_h, kidx,
-                         pal, true, lut);
+                         pal, DISP_IDX_LUT, lut, false, 0, 0);
 }
 DISP_HOT DISP_SPRITE_IDX(runs) static __attribute__((noinline, unused)) uint32_t
 disp_blit_scaled_rect_idx_runs(uint16_t *fb, int stride, const disp_clip_t *c, int x, int y,
@@ -1200,7 +1218,7 @@ disp_blit_scaled_rect_idx_runs(uint16_t *fb, int stride, const disp_clip_t *c, i
                                int dst_w, int dst_h, unsigned kidx, const uint16_t *pal,
                                disp_run_t *runs, int cap) {
   return disp_scaled_keyed_idx(fb, stride, c, x, y, data, img_w, sx, sy, sw, sh, dst_w, dst_h,
-                               kidx, pal, false, NULL, runs, cap);
+                               kidx, pal, DISP_IDX_PAL, NULL, false, 0, 0, runs, cap);
 }
 DISP_HOT DISP_SPRITE_IDX(lut_runs) static __attribute__((noinline, unused)) uint32_t
 disp_blit_scaled_rect_idx_lut_runs(uint16_t *fb, int stride, const disp_clip_t *c, int x, int y,
@@ -1208,7 +1226,7 @@ disp_blit_scaled_rect_idx_lut_runs(uint16_t *fb, int stride, const disp_clip_t *
                                    int dst_w, int dst_h, unsigned kidx, const uint16_t *pal,
                                    const uint16_t *lut, disp_run_t *runs, int cap) {
   return disp_scaled_keyed_idx(fb, stride, c, x, y, data, img_w, sx, sy, sw, sh, dst_w, dst_h,
-                               kidx, pal, true, lut, runs, cap);
+                               kidx, pal, DISP_IDX_LUT, lut, false, 0, 0, runs, cap);
 }
 
 // Nearest-neighbour scale of a whole src_w x src_h image (see above).

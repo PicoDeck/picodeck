@@ -14,10 +14,13 @@
 #define HALF_PI 1.5707964f
 
 // gfx3d.c's allocator in this build (GFX3D_MALLOC, tests/unit/CMakeLists.txt): host malloc,
-// counted, failing the allocation that s_alloc_fail_at counts down to (1: the next; 0: none).
+// counted (calls and bytes asked for), failing the allocation that s_alloc_fail_at counts down to
+// (1: the next; 0: none).
 static int s_allocs, s_alloc_fail_at;
+static size_t s_alloc_bytes;
 void *gfx3d_test_malloc(size_t bytes) {
   s_allocs++;
+  s_alloc_bytes += bytes;
   if (s_alloc_fail_at && --s_alloc_fail_at == 0) return NULL;
   return malloc(bytes);
 }
@@ -63,6 +66,22 @@ bool gfx3d_stack_call(void *lo, size_t bytes, void (*fn)(void *), void *arg) {
 // begun them. gfx3d_par_now counts in steps of s_par_step: 0 keeps the split even.
 static bool copy_resolve(void *ud, int slot, const uint16_t **data, int *w, int *h, uint16_t *key);
 static void copies_free(void);
+// gfx3d_image_add, keeping a copy of the RGB565 pixels for copy_resolve (the context keeps none of
+// an image of at most 256 colours).
+static uint16_t *s_copies[GFX3D_MAX_IMAGES];
+static uint16_t s_copy_dim[GFX3D_MAX_IMAGES][3];  // w, h, key
+static int copy_add(gfx3d_t *g, int w, int h, uint16_t key, const uint16_t *px) {
+  const int slot = gfx3d_image_add(g, w, h, key, px);
+  if (slot >= 0) {
+    free(s_copies[slot]);
+    s_copies[slot] = (uint16_t *)malloc((size_t)w * (size_t)h * sizeof(uint16_t));
+    memcpy(s_copies[slot], px, (size_t)w * (size_t)h * sizeof(uint16_t));
+    s_copy_dim[slot][0] = (uint16_t)w;
+    s_copy_dim[slot][1] = (uint16_t)h;
+    s_copy_dim[slot][2] = key;
+  }
+  return slot;
+}
 static bool s_par_take, s_par_local;
 static int s_par_posts, s_par_joins;
 static void (*s_par_fn)(void *);
@@ -1046,6 +1065,16 @@ static void test_tex_add_validates(void) {
   gfx3d_free(g);
 }
 
+// An image of n distinct colours, pixel i colour i % n: 0x0841 + k * 97 is distinct for k < 654.
+static uint16_t *many_colours(int w, int h, int n) {
+  uint16_t *px = (uint16_t *)malloc((size_t)w * (size_t)h * sizeof(uint16_t));
+  for (int i = 0; i < w * h; i++) px[i] = (uint16_t)(0x0841 + (i % n) * 97);
+  return px;
+}
+
+// gfx3d_image_add copies the image. One of more than 256 colours is kept as its RGB565 pixels,
+// which gfx3d_image_resolve hands; one of at most 256 only as palette indices, so it has no
+// RGB565 to hand: false (gfx3d_end draws the context's images itself, never through it).
 static void test_image_add_resolves(void) {
   gfx3d_t *g = gfx3d_new(W, H);
   const uint16_t a[6] = {1, 2, 3, 4, 5, 6}, b[1] = {9};
@@ -1054,19 +1083,80 @@ static void test_image_add_resolves(void) {
   CHECK(gfx3d_image_add(g, 3, 2, 0, NULL) == -1);
   CHECK(gfx3d_image_add(g, 3, 2, 0xF81F, a) == 0);
   CHECK(gfx3d_image_add(g, 1, 1, 7, b) == 1);
+  uint16_t *const big = many_colours(20, 20, 257);
+  CHECK(gfx3d_image_add(g, 20, 20, 0xF81F, big) == 2);
   const uint16_t *d = NULL;
   int w = 0, h = 0;
   uint16_t key = 0;
-  CHECK(gfx3d_image_resolve(g, 0, &d, &w, &h, &key));
-  CHECK(w == 3 && h == 2 && key == 0xF81F && d != NULL && d != a);  // a copy
-  for (int i = 0; i < 6; i++) CHECK(d[i] == a[i]);
-  CHECK(gfx3d_image_resolve(g, 1, &d, &w, &h, &key));
-  CHECK(w == 1 && h == 1 && key == 7 && d[0] == 9);
-  CHECK(!gfx3d_image_resolve(g, 2, &d, &w, &h, &key));
+  CHECK(!gfx3d_image_resolve(g, 0, &d, &w, &h, &key));  // 6 colours: indices only
+  CHECK(!gfx3d_image_resolve(g, 1, &d, &w, &h, &key));
+  CHECK(gfx3d_image_resolve(g, 2, &d, &w, &h, &key));
+  CHECK(w == 20 && h == 20 && key == 0xF81F && d != NULL && d != big);  // a copy
+  CHECK(memcmp(d, big, 400 * sizeof(uint16_t)) == 0);
+  free(big);
+  CHECK(!gfx3d_image_resolve(g, 3, &d, &w, &h, &key));
   CHECK(!gfx3d_image_resolve(g, -1, &d, &w, &h, &key));
   CHECK(!gfx3d_image_resolve(g, GFX3D_MAX_IMAGES, &d, &w, &h, &key));
-  for (int i = 2; i < GFX3D_MAX_IMAGES; i++) CHECK(gfx3d_image_add(g, 1, 1, 0, b) == i);
+  for (int i = 3; i < GFX3D_MAX_IMAGES; i++) CHECK(gfx3d_image_add(g, 1, 1, 0, b) == i);
   CHECK(gfx3d_image_add(g, 1, 1, 0, b) == -1);
+  gfx3d_free(g);
+}
+
+// What an image holds after gfx3d_image_add: at most 256 colours, one block of a byte a pixel and
+// the palette (2 B a colour), no more; more colours, its RGB565 pixels (2 B a pixel). Allocated
+// once, at the add: drawing it allocates nothing, and an add whose block finds no memory returns
+// -1, keeps nothing and leaves the context as it was.
+static void test_image_add_holds_indices(void) {
+  gfx3d_t *g = gfx3d_new(W, H);
+  static const struct {
+    int w, h, ncol;
+  } im[] = {{64, 96, 200}, {48, 48, 256}, {33, 7, 1}, {1, 1, 1}, {31, 17, 256}, {40, 40, 257}};
+  for (size_t i = 0; i < sizeof im / sizeof im[0]; i++) {
+    uint16_t *const px = many_colours(im[i].w, im[i].h, im[i].ncol);
+    const size_t n = (size_t)im[i].w * (size_t)im[i].h;
+    s_allocs = 0;
+    s_alloc_bytes = 0;
+    CHECK_EQ_INT(gfx3d_image_add(g, im[i].w, im[i].h, MAGENTA, px), (int)i);
+    CHECK_EQ_INT(s_allocs, 1);
+    if (im[i].ncol <= 256) {
+      CHECK(s_alloc_bytes >= n + 2u * (size_t)im[i].ncol);
+      CHECK(s_alloc_bytes <= n + 2u * (size_t)im[i].ncol + 8u);
+    } else {
+      CHECK(s_alloc_bytes == 2u * n);
+    }
+    printf("# image %dx%d, %d colours: %zu B held (RGB565 %zu B)\n", im[i].w, im[i].h,
+           im[i].ncol, s_alloc_bytes, 2u * n);
+    free(px);
+  }
+  // Drawing them, with the lent block and without, allocates nothing.
+  const float cam[3] = {0, 0, 0};
+  gfx3d_set_camera(g, cam, 0, 0, 0);
+  static uint16_t fb[W * H];
+  for (int k = 0; k < 2; k++) {
+    s_lent_bytes = k ? sizeof s_lent : 0;
+    gfx3d_begin(g, true, BG);
+    gfx3d_sprite_t sp[6];
+    for (int i = 0; i < 6; i++) {
+      sp[i].x = (float)(i - 3);
+      sp[i].y = 0;
+      sp[i].z = -6;
+      sp[i].size = 1.5f;
+      sp[i].slot = (uint32_t)i;
+    }
+    CHECK_EQ_INT(gfx3d_draw_sprites(g, sp, 6, 0), 6);
+    gfx3d_target_t t = {fb, W, 0, 0, W - 1, H - 1, true, gfx3d_image_resolve, g};
+    s_allocs = 0;
+    gfx3d_end(g, &t);
+    CHECK_EQ_INT(s_allocs, 0);
+  }
+  s_lent_bytes = 0;
+  // No memory: -1, and the next add takes the slot.
+  uint16_t *const px = many_colours(16, 16, 100);
+  s_alloc_fail_at = 1;
+  CHECK_EQ_INT(gfx3d_image_add(g, 16, 16, 0, px), -1);
+  s_alloc_fail_at = 0;
+  CHECK_EQ_INT(gfx3d_image_add(g, 16, 16, 0, px), 6);
+  free(px);
   gfx3d_free(g);
 }
 
@@ -3385,8 +3475,8 @@ static void spr_images(gfx3d_t *g) {
   uint16_t a[64], b[15];
   for (int i = 0; i < 64; i++) a[i] = (i % 5 == 0) ? MAGENTA : (uint16_t)(0x2104 + i * 331);
   for (int i = 0; i < 15; i++) b[i] = (uint16_t)(0x4208 + i * 977);
-  CHECK_EQ_INT(gfx3d_image_add(g, 8, 8, MAGENTA, a), 0);
-  CHECK_EQ_INT(gfx3d_image_add(g, 3, 5, 0, b), 1);
+  CHECK_EQ_INT(copy_add(g, 8, 8, MAGENTA, a), 0);
+  CHECK_EQ_INT(copy_add(g, 3, 5, 0, b), 1);
 }
 
 static gfx3d_target_t spr_target(gfx3d_t *g, uint16_t *fb) {
@@ -3412,6 +3502,83 @@ static int spr_make(gfx3d_sprite_t *s, int n) {
     s[i].slot = (uint32_t)(i % 2);
   }
   return n;
+}
+
+// gfx3d_image_add_indexed: an image handed as indices and a palette (entries repeated, some unused,
+// in no order, the key's colour among them or not) is the image gfx3d_image_add makes of the same
+// pixels, held in the same bytes and drawn to the same pixels, with and without the lent block, fog
+// on and off. Bad arguments, an index past the palette included, and no memory return -1 having
+// kept nothing.
+static void test_image_add_indexed(void) {
+  enum { IW = 23, IH = 31, N = 300 };
+  static uint8_t idx[IW * IH];
+  static uint16_t px[IW * IH], a[W * H], b[W * H];
+  static gfx3d_sprite_t sp[N];
+  uint16_t pal[256];
+  uint32_t r = 99;
+  for (int round = 0; round < 6; round++) {
+    const int ncol = round == 0 ? 1 : round == 1 ? 256 : 3 + round * 37;
+    for (int j = 0; j < ncol; j++) {
+      r = r * 1103515245u + 12345u;
+      pal[j] = (uint16_t)(r >> 12);
+      if (j % 9 == 4) pal[j] = pal[j / 2];  // a colour twice
+    }
+    if (round % 2) pal[ncol - 1] = MAGENTA;  // the key's colour in the palette
+    for (int i = 0; i < IW * IH; i++) {
+      r = r * 1103515245u + 12345u;
+      idx[i] = (uint8_t)((r >> 10) % (uint32_t)(ncol > 3 ? ncol - 2 : ncol));  // the last two unused
+      if (round % 2 && i % 5 == 0) idx[i] = (uint8_t)(ncol - 1);
+      px[i] = pal[idx[i]];
+    }
+    gfx3d_t *g = gfx3d_new(W, H);
+    s_alloc_bytes = 0;
+    CHECK_EQ_INT(gfx3d_image_add(g, IW, IH, MAGENTA, px), 0);
+    const size_t by_px = s_alloc_bytes;
+    s_alloc_bytes = 0;
+    s_allocs = 0;
+    CHECK_EQ_INT(gfx3d_image_add_indexed(g, IW, IH, MAGENTA, idx, pal, ncol), 1);
+    CHECK_EQ_INT(s_allocs, 1);
+    CHECK(s_alloc_bytes == by_px);
+    spr_make(sp, N);
+    const float cam[3] = {0.5f, 1.5f, 3.0f};
+    gfx3d_set_camera(g, cam, 0.1f, -0.05f, 0.0f);
+    gfx3d_set_fog(g, true, 3, 70, 0x4A69);
+    for (int pass = 0; pass < 4; pass++) {
+      s_lent_bytes = pass & 1 ? sizeof s_lent : 0;
+      gfx3d_set_sprite_fog(g, (pass & 2) != 0);
+      for (int k = 0; k < 2; k++) {
+        for (int i = 0; i < N; i++) sp[i].slot = (uint32_t)k;
+        gfx3d_target_t t = spr_target(g, k ? b : a);
+        t.swap = true;
+        gfx3d_begin(g, true, BG);
+        CHECK(gfx3d_draw_sprites(g, sp, N, 0) > 50);
+        gfx3d_end(g, &t);
+      }
+      CHECK(memcmp(a, b, sizeof a) == 0);
+    }
+    s_lent_bytes = 0;
+    gfx3d_free(g);
+  }
+  gfx3d_t *g = gfx3d_new(W, H);
+  for (int i = 0; i < 8; i++) idx[i] = (uint8_t)i;
+  s_allocs = 0;
+  CHECK_EQ_INT(gfx3d_image_add_indexed(g, 4, 2, 0, idx, pal, 7), -1);  // index 7 of 7 colours
+  CHECK_EQ_INT(gfx3d_image_add_indexed(g, 4, 2, 0, idx, pal, 0), -1);
+  CHECK_EQ_INT(gfx3d_image_add_indexed(g, 4, 2, 0, idx, pal, 257), -1);
+  CHECK_EQ_INT(gfx3d_image_add_indexed(g, 4, 2, 0, NULL, pal, 8), -1);
+  CHECK_EQ_INT(gfx3d_image_add_indexed(g, 4, 2, 0, idx, NULL, 8), -1);
+  CHECK_EQ_INT(gfx3d_image_add_indexed(g, 0, 2, 0, idx, pal, 8), -1);
+  CHECK_EQ_INT(gfx3d_image_add_indexed(g, 4, 1025, 0, idx, pal, 8), -1);
+  CHECK_EQ_INT(gfx3d_image_add_indexed(NULL, 4, 2, 0, idx, pal, 8), -1);
+  CHECK_EQ_INT(s_allocs, 0);
+  s_alloc_fail_at = 1;
+  CHECK_EQ_INT(gfx3d_image_add_indexed(g, 4, 2, 0, idx, pal, 8), -1);
+  s_alloc_fail_at = 0;
+  CHECK_EQ_INT(gfx3d_image_add_indexed(g, 4, 2, 0, idx, pal, 8), 0);
+  for (int i = 1; i < GFX3D_MAX_IMAGES; i++)
+    CHECK_EQ_INT(gfx3d_image_add_indexed(g, 1, 1, 0, idx, pal, 1), i);
+  CHECK_EQ_INT(gfx3d_image_add_indexed(g, 1, 1, 0, idx, pal, 1), -1);  // the 257th
+  gfx3d_free(g);
 }
 
 // 256 images in one context (a game's enemies in 8 directions, each pose an image), and every
@@ -3891,16 +4058,16 @@ static void test_par_split_textured(void) {
   s_par_take = s_par_local = false;
 }
 
-// A target whose sprite function hands a copy of each image's RGB565 pixels: what it draws
-// never comes from the context's palette indices.
-static uint16_t *s_copies[GFX3D_MAX_IMAGES];
+// A target whose sprite function hands the test's own copy of each image's RGB565 pixels, kept
+// as it was added (copy_add): what it draws goes the RGB565 blits' ways, as every sprite did before
+// the context kept its images as palette indices, and never comes from the context's image.
 static bool copy_resolve(void *ud, int slot, const uint16_t **data, int *w, int *h, uint16_t *key) {
-  if (!gfx3d_image_resolve(ud, slot, data, w, h, key)) return false;
-  if (!s_copies[slot]) {
-    s_copies[slot] = (uint16_t *)malloc((size_t)*w * (size_t)*h * sizeof(uint16_t));
-    memcpy(s_copies[slot], *data, (size_t)*w * (size_t)*h * sizeof(uint16_t));
-  }
+  (void)ud;
+  if (slot < 0 || slot >= GFX3D_MAX_IMAGES || !s_copies[slot]) return false;
   *data = s_copies[slot];
+  *w = s_copy_dim[slot][0];
+  *h = s_copy_dim[slot][1];
+  *key = s_copy_dim[slot][2];
   return true;
 }
 static void copies_free(void) {
@@ -3918,19 +4085,20 @@ static int idx_image(gfx3d_t *g, int w, int h, int n, bool keyed, uint32_t seed)
     if (keyed && i >= n && (i * 7 + i / w) % 3 == 0) v = MAGENTA;
     px[i] = v;
   }
-  const int slot = gfx3d_image_add(g, w, h, keyed ? MAGENTA : 0, px);
+  const int slot = copy_add(g, w, h, keyed ? MAGENTA : 0, px);
   free(px);
   return slot;
 }
 
-// gfx3d keeps an image of at most 256 colours as palette indices too, and with the lent block
-// a sprite of the context's own image (as gfx3d_image_resolve hands it) is drawn from them: the
-// same pixels and stats as from its RGB565 pixels (copy_resolve) and as with no lent block, for
-// every path a sprite takes (minified, magnified and so replayed, fogged and not, mirrored, the
-// key in the image or not), both byte orders, and an image of 257 colours (RGB565 only). A
-// context whose palettes do not all fit the block draws those sprites from RGB565, the same.
+// gfx3d keeps an image of at most 256 colours only as palette indices, and every sprite of it is
+// drawn from them: with the lent block through its palette made for the frame, and without the
+// block, or when the palettes do not all fit it, through the image's own. Each draws the pixels and
+// stats its RGB565 pixels drew (copy_resolve, the RGB565 blits, as every sprite was drawn before),
+// for every path a sprite takes (tiny, minified, magnified and so replayed, fogged and not,
+// mirrored, the key in the image or not), both byte orders, on gfx3d_end's lent stack and split
+// between the cores; and an image of 257 colours (RGB565 only) as before.
 static void test_sprite_indexed_images_change_nothing(void) {
-  enum { N = 500 };
+  enum { N = 500, KINDS = 7 };
   static gfx3d_sprite_t sp[N];
   static uint16_t want[W * H], got[W * H];
   for (int ctx = 0; ctx < 2; ctx++) {
@@ -3942,7 +4110,8 @@ static void test_sprite_indexed_images_change_nothing(void) {
       CHECK_EQ_INT(idx_image(g, 20, 20, 256, true, 2), 3);  // and the key: 257
       CHECK_EQ_INT(idx_image(g, 16, 16, 256, false, 3), 4);
       CHECK_EQ_INT(idx_image(g, 1, 1, 1, false, 4), 5);
-      nimg = 6;
+      CHECK_EQ_INT(idx_image(g, 12, 9, 30, true, 5), 6);
+      nimg = 7;
     } else {  // more palette than the lent block holds
       for (int i = 0; i < 40; i++) CHECK_EQ_INT(idx_image(g, 16, 16, 250, i % 2 == 0, 10u + i), i);
       nimg = 40;
@@ -3952,21 +4121,30 @@ static void test_sprite_indexed_images_change_nothing(void) {
     const float cam[3] = {1.0f, 2.5f, 3.0f};
     gfx3d_set_camera(g, cam, 0.2f, -0.05f, 0.0f);
     gfx3d_set_fog(g, true, 3, 70, 0x4A69);
-    int from_indices = 0;
+    int cached = 0, own = 0;
     memset(gfx3d_test_idx_by_slot, 0, sizeof gfx3d_test_idx_by_slot);
     for (int pass = 0; pass < 8; pass++) {
       const bool swap = pass & 1, mirror = pass & 2, fog = pass & 4;
       gfx3d_set_mirror(g, mirror, 0.0f);
       gfx3d_set_sprite_fog(g, fog);
       gfx3d_stats_t want_st = {0};
-      for (int k = 0; k < 4; k++) {  // no block, own; block, copies; no block, copies; block, own
-        s_lent_bytes = k == 1 || k == 3 ? sizeof s_lent : 0;
+      // 0: the reference, RGB565 (copies) with no block. The context's own images: 1 no block,
+      // 2 the block, 3 the block and its stack, 4 the block split by columns, 5 no block split by
+      // rows, the second core's part run on the first. 6: RGB565 with the block.
+      for (int k = 0; k < KINDS; k++) {
+        s_lent_bytes = k == 2 || k == 3 || k == 4 || k == 6 ? sizeof s_lent : 0;
+        s_stack_take = k == 3;
+        s_par_take = k == 4 || k == 5;
+        s_par_local = k == 5;
+        gfx3d_par_set_modes(k == 5 ? GFX3D_PAR_ROWS : GFX3D_PAR_COLS,
+                            k == 5 ? GFX3D_PAR_ROWS : GFX3D_PAR_COLS);
         gfx3d_target_t t = spr_target(g, k ? got : want);
         t.swap = swap;
-        if (k == 1 || k == 2) t.sprite = copy_resolve;
+        if (k == 0 || k == 6) t.sprite = copy_resolve;
         gfx3d_begin(g, true, BG);
         CHECK(gfx3d_draw_sprites(g, sp, N, 0.25f) > 100);
-        gfx3d_test_idx_sprites = gfx3d_test_idx_no_room = 0;
+        gfx3d_test_idx_sprites = gfx3d_test_idx_no_room = gfx3d_test_idx_own = 0;
+        s_par_posts = s_par_joins = 0;
         gfx3d_end(g, &t);
         const gfx3d_stats_t st = *gfx3d_get_stats(g);
         if (k == 0) {
@@ -3975,71 +4153,50 @@ static void test_sprite_indexed_images_change_nothing(void) {
           CHECK(memcmp(want, got, sizeof want) == 0);
           CHECK(st.pixels == want_st.pixels && st.sprites == want_st.sprites);
         }
-        if (k < 3) CHECK_EQ_INT(gfx3d_test_idx_sprites, 0);
-        if (k == 3) {
-          // The palettes stay in their room: past it (the stack's, not taken here) nothing moved
+        // Split where asked (a post is tried, and declined, wherever the scene may be split);
+        // never with the app's own sprite function.
+        if (k == 4 || k == 5) CHECK_EQ_INT(s_par_joins, 1);
+        if (k == 0 || k == 6) CHECK_EQ_INT(s_par_posts, 0);
+        if (k == 0 || k == 6) {  // never from indices
+          CHECK_EQ_INT(gfx3d_test_idx_sprites, 0);
+          CHECK_EQ_INT(gfx3d_test_idx_own, 0);
+        } else if (k == 1 || k == 5) {  // no block: every one through the image's own palette
+          CHECK_EQ_INT(gfx3d_test_idx_sprites, 0);
+          CHECK(gfx3d_test_idx_own > 50);
+          own += gfx3d_test_idx_own;
+        } else {
+          // The palettes stay in their room: past it (the stack's, when not taken) nothing moved
           // from gfx3d_sram_scratch's fill.
-          bool tail = true;
-          for (size_t b = SPR_LENT; b < sizeof s_lent; b++) tail = tail && s_lent[b] == (char)0xA5;
-          CHECK(tail);
-          from_indices += gfx3d_test_idx_sprites;
+          if (k != 3) {
+            bool tail = true;
+            for (size_t b = SPR_LENT; b < sizeof s_lent; b++) tail = tail && s_lent[b] == (char)0xA5;
+            CHECK(tail);
+          }
+          cached += gfx3d_test_idx_sprites;
           CHECK(gfx3d_test_idx_sprites > 50);
-          if (ctx == 1) CHECK(gfx3d_test_idx_no_room > 50);  // and some found no room
-          else CHECK_EQ_INT(gfx3d_test_idx_no_room, 0);
+          if (ctx == 1) {  // and some found no room: those through the image's own palette
+            CHECK(gfx3d_test_idx_no_room > 50);
+            CHECK(gfx3d_test_idx_own >= gfx3d_test_idx_no_room);
+          } else {
+            CHECK_EQ_INT(gfx3d_test_idx_no_room, 0);
+            CHECK_EQ_INT(gfx3d_test_idx_own, 0);
+          }
         }
       }
     }
-    CHECK(from_indices > 400);
+    CHECK(cached > 400 && own > 400);
     if (ctx == 0) {
       // Slot 3 has 257 colours (256 and the key): never drawn from indices; the others are, slot 4
       // with 256.
       CHECK_EQ_INT(gfx3d_test_idx_by_slot[3], 0);
       CHECK(gfx3d_test_idx_by_slot[0] > 0 && gfx3d_test_idx_by_slot[2] > 0 &&
-            gfx3d_test_idx_by_slot[4] > 0);
+            gfx3d_test_idx_by_slot[4] > 0 && gfx3d_test_idx_by_slot[6] > 0);
     }
     gfx3d_set_mirror(g, false, 0.0f);
     s_lent_bytes = 0;
+    s_stack_take = s_par_take = s_par_local = false;
+    gfx3d_par_set_modes(GFX3D_PAR_COLS, GFX3D_PAR_COLS);
     copies_free();
-    gfx3d_free(g);
-  }
-}
-
-// An image whose indices cannot be made, its 512 B scratch or its larger block finding no memory,
-// stays RGB565 for good: the same pixels as with no lent block, and no allocation at a later
-// gfx3d_end (it is not tried again).
-static void test_sprite_index_alloc_failure(void) {
-  enum { N = 200 };
-  static gfx3d_sprite_t sp[N];
-  static uint16_t want[W * H], got[W * H];
-  for (int fail = 1; fail <= 2; fail++) {  // the scratch, then the block
-    gfx3d_t *g = gfx3d_new(W, H);
-    CHECK_EQ_INT(idx_image(g, 24, 40, 200, true, 7), 0);
-    spr_make(sp, N);
-    for (int i = 0; i < N; i++) sp[i].slot = 0;
-    const float cam[3] = {1.0f, 2.5f, 3.0f};
-    gfx3d_set_camera(g, cam, 0.2f, -0.05f, 0.0f);
-    gfx3d_set_fog(g, true, 3, 70, 0x4A69);
-    gfx3d_set_sprite_fog(g, true);
-    for (int frame = 0; frame < 3; frame++) {
-      for (int k = 0; k < 2; k++) {  // no block, then the block
-        s_lent_bytes = k ? sizeof s_lent : 0;
-        gfx3d_target_t t = spr_target(g, k ? got : want);
-        t.swap = true;
-        gfx3d_begin(g, true, BG);
-        CHECK(gfx3d_draw_sprites(g, sp, N, 0.25f) > 50);
-        gfx3d_test_idx_sprites = 0;
-        s_allocs = 0;
-        s_alloc_fail_at = k && frame == 0 ? fail : 0;
-        gfx3d_end(g, &t);
-        s_alloc_fail_at = 0;
-        if (k) {
-          CHECK_EQ_INT(gfx3d_test_idx_sprites, 0);
-          CHECK_EQ_INT(s_allocs, frame == 0 ? fail : 0);  // tried once, at the first frame
-          CHECK(memcmp(want, got, sizeof want) == 0);
-        }
-      }
-    }
-    s_lent_bytes = 0;
     gfx3d_free(g);
   }
 }
@@ -5262,6 +5419,8 @@ int main(void) {
   test_flat_scene_crc();
   test_tex_add_validates();
   test_image_add_resolves();
+  test_image_add_holds_indices();
+  test_image_add_indexed();
   test_tmesh_new_validates();
   test_new_ex_capacity();
   test_tex_tri_coverage_matches_flat();
@@ -5304,7 +5463,6 @@ int main(void) {
   test_sprite_indexed_images_change_nothing();
   test_par_split();
   test_par_split_textured();
-  test_sprite_index_alloc_failure();
   test_sprite_tiny_fast_path();
   test_sky_image_scrolls_with_yaw();
   test_sky_image_pitch();

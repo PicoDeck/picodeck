@@ -21,6 +21,7 @@ SECTIONS
     KEEP(*gfx3d.o(.gfx3d_sprite_idx_runs_text))
     . = __sprite_slot + 20772;
     KEEP(*gfx3d.o(.gfx3d_sprite_idx_lut_runs_text))
+    KEEP(*gfx3d.o(.gfx3d_sprite_own_text))  /* the own-palette fallback, as there */
     . = __sprite_slot + 28012;
     KEEP(*gfx3d.o(.text .text.*))
     *gfx3d_main.o(.text .text.*)

@@ -916,7 +916,8 @@ static void test_keyed_blits_assert_a_key(void) {
 // _runs forms replay repeated rows, for an image of 8-bit indices into a palette of RGB565
 // colours: the same pixels and area for any rect, clip, stride (upside down, odd), byte order
 // and fog level, with the key in the image, a key the image never uses, and none, through
-// palettes of 1 to 256 colours.
+// palettes of 1 to 256 colours; and so are the forms that draw through an image's own palette in
+// host order (DISP_IDX_SWAP, DISP_IDX_FOG) as disp_blit_scaled_rect and disp_blit_scaled_rect_fog.
 static void test_blit_scaled_rect_idx_matches_rgb565(void) {
   uint16_t img[RIW * RIH], pal[256], tpal[256], lut[DISP_FOG_LUT_LEN];
   uint8_t ix[RIW * RIH];
@@ -988,6 +989,25 @@ static void test_blit_scaled_rect_idx_matches_rgb565(void) {
     if (!same("palette blit") && bad++ < 5)
       printf("  palette blit: src %d,%d %dx%d dst %d,%d %dx%d n %d kidx %u replay %d fog %d up %d "
              "odd %d cap %d\n", sx, sy, sw, sh, x, y, dw, dh, n, ki, replay, fog, up, odd, cap);
+    // An image's own palette, in host order, each entry put in the target's order (DISP_IDX_SWAP)
+    // or mixed into the fog first (DISP_IDX_FOG) as it is drawn: disp_blit_scaled_rect and
+    // disp_blit_scaled_rect_fog.
+    reset_pattern();
+    const uint32_t want2 =
+        fog ? disp_blit_scaled_rect_fog(want_fb, stride, &view, x, vy, img, RIW, sx, sy, sw, sh, dw,
+                                        dh, key, swap, fogc, level)
+            : disp_blit_scaled_rect(want_fb, stride, &view, x, vy, img, RIW, sx, sy, sw, sh, dw, dh,
+                                    key, swap);
+    const unsigned mode = fog ? DISP_IDX_FOG : DISP_IDX_SWAP;
+    const uint32_t got2 =
+        replay ? disp_scaled_keyed_idx(got_fb, stride, &view, x, vy, ix, RIW, sx, sy, sw, sh, dw, dh,
+                                       ki, pal, mode, NULL, swap, fogc, level, runs, cap)
+               : disp_scaled_idx(got_fb, stride, &view, x, vy, ix, RIW, sx, sy, sw, sh, dw, dh, ki,
+                                 pal, mode, NULL, swap, fogc, level);
+    if (got2 != want2) bad_area++;
+    if (!same("own palette blit") && bad++ < 5)
+      printf("  own palette blit: src %d,%d %dx%d dst %d,%d %dx%d n %d kidx %u replay %d fog %d "
+             "up %d odd %d cap %d\n", sx, sy, sw, sh, x, y, dw, dh, n, ki, replay, fog, up, odd, cap);
   }
   CHECK_EQ_INT(bad, 0);
   CHECK_EQ_INT(bad_area, 0);

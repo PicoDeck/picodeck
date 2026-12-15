@@ -150,15 +150,22 @@ void gfx3d_free(gfx3d_t *g);
 // table (GFX3D_MAX_TEXTURES) or out of memory. Slots are valid only in this
 // context: drawing with an unknown slot draws nothing and counts as culled.
 int gfx3d_tex_add(gfx3d_t *g, int lg_w, int lg_h, int nmips, const uint16_t *pixels);
-// A w x h (1..1024) host RGB565 image with colour key `key`, copied into the
+// A w x h (1..1024) host RGB565 image with colour key `key` (0: none), copied into the
 // context. The slot, or -1 (bad arguments, GFX3D_MAX_IMAGES, out of memory).
-// An image of at most 256 colours is also kept as palette indices, made inside gfx3d_end for its
-// first sprite drawn there with the lent block: its block grows from w * h * 2 to about
-// w * h * 3 + 2 * colours + 8 B, the old block freed afterwards (a hole of its size), with a peak
-// of old + new + 512 B meanwhile, and that frame pays the scan. If that memory is not there, the
-// image stays RGB565 for good, as fast as before. Count it in an app's min_psram_kb.
+// An image of at most 256 colours is kept only as palette indices, made here: one block of
+// w * h + 2 * colours B (+1 for an odd w * h), its RGB565 pixels not kept. One of more colours
+// keeps its RGB565 pixels, w * h * 2 B. Either way one allocation, here, and none when it is drawn.
 int gfx3d_image_add(gfx3d_t *g, int w, int h, uint16_t key, const uint16_t *pixels);
-// A gfx3d_sprite_fn for gfx3d_image_add's images: pass the context as `g`.
+// gfx3d_image_add for an image the caller holds as indices: pixel i is pal[idx[i]] (host RGB565),
+// ncol 1..256, every index below ncol (else -1). The same image as gfx3d_image_add of those pixels
+// with that key, held the same way (its palette only the colours used, each once, ascending), with
+// no RGB565 copy made on the way.
+int gfx3d_image_add_indexed(gfx3d_t *g, int w, int h, uint16_t key, const uint8_t *idx,
+                            const uint16_t *pal, int ncol);
+// A gfx3d_sprite_fn for gfx3d_image_add's images: pass the context as `g`. gfx3d_end recognises it
+// and draws the context's images itself, as they are held, without calling it. Called directly it
+// hands an image held as RGB565 (more than 256 colours); one held as palette indices has no RGB565
+// pixels to hand: false, as for a slot that is no image.
 bool gfx3d_image_resolve(void *g, int slot, const uint16_t **data, int *w, int *h,
                          uint16_t *key);
 void gfx3d_set_viewport(gfx3d_t *g, int x, int y, int w, int h);  // w, h >= 1
@@ -293,10 +300,12 @@ typedef struct {
 } gfx3d_test_tex_info_t;
 void gfx3d_test_tex_tri(gfx3d_t *g, const gfx3d_target_t *t, int slot, int level,
                         const gfx3d_test_vert_t v[3], bool blend, gfx3d_test_tex_info_t *info);
-// Sprites gfx3d_end drew from their images' palette indices, and those it drew from RGB565 as
-// their palettes found no room in the lent block: counted, never reset. gfx3d_test_idx_by_slot
+// Sprites gfx3d_end drew from their images' palette indices through the palettes it made in the
+// lent block (gfx3d_test_idx_sprites), those whose palette found no room there
+// (gfx3d_test_idx_no_room), and those it drew through the image's own palette (gfx3d_test_idx_own:
+// no block, no room, or another context's image): counted, never reset. gfx3d_test_idx_by_slot
 // counts the first by image slot.
-extern int gfx3d_test_idx_sprites, gfx3d_test_idx_no_room;
+extern int gfx3d_test_idx_sprites, gfx3d_test_idx_no_room, gfx3d_test_idx_own;
 extern int gfx3d_test_idx_by_slot[GFX3D_MAX_IMAGES];
 // The core gfx3d.c's raster takes itself to be on (its per-core state): a test that splits a
 // scene (gfx3d_par_post) sets it to 1 while it runs the second core's rows.
@@ -311,8 +320,8 @@ void *gfx3d_test_malloc(size_t bytes);
 void *gfx3d_sram_scratch(size_t *bytes);
 // What gfx3d_end uses of that block when it holds this much: the sprite fill's 15,744 B, then a
 // 2 KB stack. With less it runs on the app's stack, and with under 15,744 B its sprites go the
-// slower ways too (mixed pixel by pixel, every row sampled, RGB565), so a lender keeps its block
-// at least this large (video_player.cpp checks it at build time).
+// slower ways too (mixed pixel by pixel, every row sampled, through each image's own palette), so
+// a lender keeps its block at least this large (video_player.cpp checks it at build time).
 #define GFX3D_LENT_BYTES 17792u
 // Runs fn(arg) with [lo, lo + bytes) as its stack, a part of what gfx3d_sram_scratch lent, and
 // returns true; false, having run nothing, where it cannot. gfx3d_end runs its fills and its

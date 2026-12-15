@@ -65,13 +65,18 @@
 #define GFX3D_SPRITE_AUX __attribute__((noinline))
 #endif
 
-// What makes an image's indices and its palettes (img_index, spr_palette_make), once an image or a
-// gfx3d_end, has a section of its own, in the room left in the sprite fill's slot: none of it is
-// hot, and there it moves nothing.
+// What makes an image's indices (img_colours, img_index, gfx3d_image_add_indexed), once an image,
+// and its palettes (spr_palette_make), once a gfx3d_end, has a section of its own, in the room left
+// in the sprite fill's slot: none of it is hot, and there it moves nothing. So has what draws a
+// sprite through its image's own palette where gfx3d_end has none made for it (raster_sprite_own),
+// after the last of the indexed blits: cold on the device, where the lent block nearly always has
+// room for the palettes.
 #ifdef __ELF__
 #define GFX3D_LOAD_FUNC __attribute__((section(".gfx3d_load_text"), noinline))
+#define GFX3D_SPRITE_OWN __attribute__((section(".gfx3d_sprite_own_text"), noinline))
 #else
 #define GFX3D_LOAD_FUNC __attribute__((noinline))
+#define GFX3D_SPRITE_OWN __attribute__((noinline))
 #endif
 
 // A record's next index, with REC_OTHER set on a record that is no flat triangle, so the
@@ -162,20 +167,28 @@ typedef struct {
   bool scrolled;  // gfx3d_tex_scroll: an offset in `scroll` that is not 0
 } gfx3d_tex_t;
 
-// An image of at most 256 colours is also kept as 8-bit indices into its palette, after its
-// pixels in the same block (idx_at, pal_at), for a sprite's fill (raster_sprite). They are made
-// for its first sprite drawn from them (img_index), not at gfx3d_image_add, so that loading
-// allocates what it did and nothing an app loads after its images moves. ncol, in what was the
-// struct's padding (zero from gfx3d_new_ex), is how many colours: 0 while not looked at,
-// IMG_NO_IDX for an image of more (or whose larger block found no memory), which keeps px only.
+// An image of at most 256 colours is kept only as 8-bit indices into its palette, made at
+// gfx3d_image_add (img_index): one block of the indices, a byte a pixel row by row, then the
+// palette, ncol host RGB565 colours ascending, from the next 2-byte boundary (img_idx, img_pal,
+// IMG_IDX_BYTES). Every sprite of it is drawn from the indices (raster_sprite). An image of more
+// colours keeps its RGB565 pixels instead, ncol IMG_RGB565. ncol is in what was the struct's
+// padding.
 typedef struct {
-  uint16_t *px;
+  void *data;  // the indices and palette, or the RGB565 pixels
   uint16_t w, h, key;
-  uint16_t ncol;
+  uint16_t ncol;  // 1..256, or IMG_RGB565
 } gfx3d_image_t;
-#define IMG_NO_IDX 0xFFFFu
+#define IMG_RGB565 0xFFFFu
 _Static_assert(sizeof(void *) != 4 || sizeof(gfx3d_image_t) == 12,
                "ncol is in the padding: the context's fields stay on the lines they were");
+#define IMG_IDX_BYTES(n, ncol) ((n) + ((n) & 1u) + 2u * (size_t)(ncol))
+__attribute__((always_inline)) static inline const uint8_t *img_idx(const gfx3d_image_t *im) {
+  return (const uint8_t *)im->data;
+}
+__attribute__((always_inline)) static inline const uint16_t *img_pal(const gfx3d_image_t *im) {
+  const size_t n = (size_t)im->w * im->h;
+  return (const uint16_t *)(const void *)((const uint8_t *)im->data + n + (n & 1u));
+}
 
 struct gfx3d {
   int vx, vy, vw, vh;
@@ -516,7 +529,7 @@ void gfx3d_free(gfx3d_t *g) {
   if (s_tier_user == g) s_tier_user = NULL;
   GFX3D_FREE(g->rec);
   for (int i = 0; i < g->ntex; i++) GFX3D_FREE(g->tex[i].px);
-  for (int i = 0; i < g->nimg; i++) GFX3D_FREE(g->img[i].px);
+  for (int i = 0; i < g->nimg; i++) GFX3D_FREE(g->img[i].data);
   if (g->verts) GFX3D_FREE(g->verts);
   if (g->order) GFX3D_FREE(g->order);
   if (g->xblock) GFX3D_FREE(g->xblock);
@@ -541,17 +554,6 @@ int gfx3d_tex_add(gfx3d_t *g, int lg_w, int lg_h, int nmips, const uint16_t *pix
   return g->ntex++;
 }
 
-// Where an image of n pixels at px keeps its indices, from the first 8-byte boundary after its
-// pixels (an XIP cache line holds 8 of them), and then its palette, ncol host RGB565 colours,
-// ascending. IMG_IDX_BYTES is what they add to the block.
-static inline const uint8_t *idx_at(const uint16_t *px, size_t n) {
-  return (const uint8_t *)(((uintptr_t)(px + n) + 7u) & ~(uintptr_t)7u);
-}
-static inline const uint16_t *pal_at(const uint16_t *px, size_t n) {
-  return (const uint16_t *)(const void *)(((uintptr_t)(idx_at(px, n) + n) + 1u) & ~(uintptr_t)1u);
-}
-#define IMG_IDX_BYTES(n, ncol) (7u + (n) + 1u + 2u * (size_t)(ncol))
-
 // The first of k ascending colours that is not below v (k if none).
 __attribute__((always_inline)) static inline unsigned pal_find(const uint16_t *pal, unsigned k,
                                                                uint16_t v) {
@@ -566,54 +568,94 @@ __attribute__((always_inline)) static inline unsigned pal_find(const uint16_t *p
   return lo;
 }
 
-// Image `slot`'s indices, made now: its block replaced by one with its pixels, then the indices and
-// the palette (idx_at, pal_at), and ncol set. False, ncol IMG_NO_IDX and the block as it was, for an
-// image of more than 256 colours or when the larger block finds no memory: it is then drawn from
-// RGB565 for good. Only the context's own sprite fill holds the old block's address meanwhile.
-GFX3D_LOAD_FUNC static bool img_index(gfx3d_t *g, unsigned slot) {
-  gfx3d_image_t *const im = &g->img[slot];
-  const uint16_t *const old = im->px;
-  const size_t n = (size_t)im->w * im->h;
-  // The palette as it is found, on the heap: this runs on gfx3d_end's stack, 2 KB.
-  uint16_t *const pal = (uint16_t *)GFX3D_MALLOC(256u * sizeof(uint16_t));
-  unsigned k = pal ? 0u : 257u;
-  for (size_t i = 0; i < n && k <= 256u; i++) {
-    const unsigned at = pal_find(pal, k, old[i]);
-    if (at < k && pal[at] == old[i]) continue;
-    if (k < 256u) memmove(&pal[at + 1u], &pal[at], (k - at) * sizeof *pal), pal[at] = old[i];
-    k++;  // 257: too many
-  }
-  uint16_t *const px = k <= 256u ? (uint16_t *)GFX3D_MALLOC(n * sizeof *px + IMG_IDX_BYTES(n, k)) : NULL;
-  if (!px) {
-    if (pal) GFX3D_FREE(pal);
-    im->ncol = IMG_NO_IDX;
-    return false;
-  }
-  memcpy(px, old, n * sizeof *px);
-  uint8_t *const ix = (uint8_t *)(uintptr_t)idx_at(px, n);
-  memcpy((uint16_t *)(uintptr_t)pal_at(px, n), pal, k * sizeof *pal);
-  for (size_t i = 0; i < n; i++) ix[i] = (uint8_t)pal_find(pal, k, old[i]);
-  GFX3D_FREE(pal);
-  GFX3D_FREE((void *)(uintptr_t)old);
-  im->px = px;
-  im->ncol = (uint16_t)k;
-  return true;
+// Adds v to k ascending colours, each once, in pal (room for 256): the new count, 257 when v would
+// be the 257th.
+__attribute__((always_inline)) static inline unsigned pal_add(uint16_t *pal, unsigned k, uint16_t v) {
+  const unsigned at = pal_find(pal, k, v);
+  if (at < k && pal[at] == v) return k;
+  if (k == 256u) return 257u;
+  memmove(&pal[at + 1u], &pal[at], (k - at) * sizeof *pal);
+  pal[at] = v;
+  return k + 1u;
 }
 
-int gfx3d_image_add(gfx3d_t *g, int w, int h, uint16_t key, const uint16_t *pixels) {
-  if (!g || !pixels || g->nimg >= GFX3D_MAX_IMAGES || w < 1 || w > 1024 || h < 1 ||
-      h > 1024)
-    return -1;
-  const size_t n = (size_t)w * (size_t)h;
-  uint16_t *px = (uint16_t *)GFX3D_MALLOC(n * sizeof *px);
-  if (!px) return -1;
-  memcpy(px, pixels, n * sizeof *px);
-  gfx3d_image_t *im = &g->img[g->nimg];
-  im->px = px;
+// The next image's slot, holding `data` (from GFX3D_MALLOC; its own now) and ncol colours or
+// IMG_RGB565.
+static int img_push(gfx3d_t *g, void *data, int w, int h, uint16_t key, unsigned ncol) {
+  gfx3d_image_t *const im = &g->img[g->nimg];
+  im->data = data;
   im->w = (uint16_t)w;
   im->h = (uint16_t)h;
   im->key = key;
+  im->ncol = (uint16_t)ncol;
   return g->nimg++;
+}
+
+// The block of an image of n pixels and k colours (pal, ascending): its indices, each pixel's
+// colour's, then the palette. NULL without the memory.
+GFX3D_LOAD_FUNC static uint8_t *img_index(const uint16_t *px, size_t n, const uint16_t *pal,
+                                          unsigned k) {
+  uint8_t *const b = (uint8_t *)GFX3D_MALLOC(IMG_IDX_BYTES(n, k));
+  if (!b) return NULL;
+  uint16_t last = px[0];
+  uint8_t at = (uint8_t)pal_find(pal, k, last);
+  for (size_t i = 0; i < n; i++) {
+    if (px[i] != last) last = px[i], at = (uint8_t)pal_find(pal, k, last);
+    b[i] = at;
+  }
+  memcpy(b + n + (n & 1u), pal, k * sizeof *pal);
+  return b;
+}
+
+// The distinct colours of n pixels into pal (room for 256), ascending: how many, 257 for more.
+GFX3D_LOAD_FUNC static unsigned img_colours(const uint16_t *px, size_t n, uint16_t *pal) {
+  unsigned k = 0;
+  for (size_t i = 0; i < n && k <= 256u; i++)
+    if (!i || px[i] != px[i - 1]) k = pal_add(pal, k, px[i]);
+  return k;
+}
+
+static bool img_args(const gfx3d_t *g, int w, int h, const void *pixels) {
+  return g && pixels && g->nimg < GFX3D_MAX_IMAGES && w >= 1 && w <= 1024 && h >= 1 && h <= 1024;
+}
+
+int gfx3d_image_add(gfx3d_t *g, int w, int h, uint16_t key, const uint16_t *pixels) {
+  if (!img_args(g, w, h, pixels)) return -1;
+  const size_t n = (size_t)w * (size_t)h;
+  uint16_t pal[256];  // the colours, ascending
+  const unsigned k = img_colours(pixels, n, pal);
+  if (k <= 256u) {
+    uint8_t *const b = img_index(pixels, n, pal, k);
+    return b ? img_push(g, b, w, h, key, k) : -1;
+  }
+  uint16_t *const px = (uint16_t *)GFX3D_MALLOC(n * sizeof *px);
+  if (!px) return -1;
+  memcpy(px, pixels, n * sizeof *px);
+  return img_push(g, px, w, h, key, IMG_RGB565);
+}
+
+GFX3D_LOAD_FUNC int gfx3d_image_add_indexed(gfx3d_t *g, int w, int h, uint16_t key,
+                                            const uint8_t *idx, const uint16_t *pal, int ncol) {
+  if (!img_args(g, w, h, idx) || !pal || ncol < 1 || ncol > 256) return -1;
+  const size_t n = (size_t)w * (size_t)h;
+  // The colours the pixels use, ascending, each once (several entries may share one, some none
+  // use): the image gfx3d_image_add makes of the same pixels.
+  uint8_t used[256] = {0};
+  for (size_t i = 0; i < n; i++) {
+    if (idx[i] >= (unsigned)ncol) return -1;
+    used[idx[i]] = 1;
+  }
+  uint16_t sorted[256];
+  unsigned k = 0;
+  for (int j = 0; j < ncol; j++)
+    if (used[j]) k = pal_add(sorted, k, pal[j]);
+  uint8_t *const b = (uint8_t *)GFX3D_MALLOC(IMG_IDX_BYTES(n, k));
+  if (!b) return -1;
+  uint8_t map[256];
+  for (int j = 0; j < ncol; j++) map[j] = (uint8_t)pal_find(sorted, k, pal[j]);
+  for (size_t i = 0; i < n; i++) b[i] = map[idx[i]];
+  memcpy(b + n + (n & 1u), sorted, k * sizeof *sorted);
+  return img_push(g, b, w, h, key, k);
 }
 
 bool gfx3d_image_resolve(void *ctx, int slot, const uint16_t **data, int *w, int *h,
@@ -621,7 +663,8 @@ bool gfx3d_image_resolve(void *ctx, int slot, const uint16_t **data, int *w, int
   const gfx3d_t *g = (const gfx3d_t *)ctx;
   if (!g || slot < 0 || slot >= g->nimg) return false;
   const gfx3d_image_t *im = &g->img[slot];
-  *data = im->px;
+  if (im->ncol != IMG_RGB565) return false;  // indices only: no RGB565 to hand
+  *data = (const uint16_t *)im->data;
   *w = im->w;
   *h = im->h;
   *key = im->key;
@@ -1801,7 +1844,8 @@ __attribute__((noinline)) GFX3D_TEX_FUNC static void raster_tex_tri(gfx3d_t *g, 
 // first time gfx3d_end meets its level; then a magnified keyed sprite's runs (disp_scaled_keyed),
 // of which a 320-pixel row has at most 160; then the palettes of the images drawn from their
 // indices (spr_pals_t). Without that block (s_fog_lut NULL) a sprite's pixels are mixed one by
-// one, to the same values, every row is sampled, and every image is read as RGB565.
+// one, to the same values, every row is sampled, and an image of indices is read through its own
+// palette (raster_sprite_own).
 #define FOG_LUT_BYTES (31u * DISP_FOG_LUT_LEN * sizeof(uint16_t))
 #define SPR_RUNS 160
 #define SPR_PALS_AT (FOG_LUT_BYTES + SPR_RUNS * sizeof(disp_run_t))
@@ -1828,8 +1872,8 @@ __attribute__((always_inline)) static inline void make_unlock(void) {
 // Each image's palette for this gfx3d_end, made the first time a sprite of it is drawn from its
 // indices (spr_palette): at[2 * slot] in the target's byte order (the plain blits), at[2 * slot + 1]
 // in host order (the fogged ones look it up in the fog's tables). An entry is where it starts in
-// pal, or SPR_PAL_NONE (not made) or SPR_PAL_FULL (no room: drawn from RGB565); pal[at] is the
-// key's index (256: none) and the colours follow.
+// pal, or SPR_PAL_NONE (not made) or SPR_PAL_FULL (no room: drawn through the image's own palette,
+// raster_sprite_own); pal[at] is the key's index (256: none) and the colours follow.
 #define SPR_PAL_NONE 0xFFFFu
 #define SPR_PAL_FULL 0xFFFEu
 typedef struct {
@@ -1842,7 +1886,7 @@ _Static_assert(SPR_PALS_AT % 4 == 0, "the palettes follow the runs, aligned");
 _Static_assert(sizeof(((spr_pals_t *)0)->pal) / 2 < SPR_PAL_FULL, "an entry never reads as a mark");
 
 #ifdef GFX3D_TEST
-int gfx3d_test_idx_sprites, gfx3d_test_idx_no_room;
+int gfx3d_test_idx_sprites, gfx3d_test_idx_no_room, gfx3d_test_idx_own;
 int gfx3d_test_idx_by_slot[GFX3D_MAX_IMAGES];
 #endif
 
@@ -1861,9 +1905,16 @@ GFX3D_SPRITE_AUX static const uint16_t *fog_table(const gfx3d_t *g, unsigned lev
   return lut;
 }
 
-// Image `slot`'s palette in spr_pals_t for this gfx3d_end, in host order or the target's, made now,
-// with the image's indices if it has none yet (img_index): [0] is the key's index, 256 for none,
-// and the colours follow. NULL for an image without indices, or a palette that finds no room.
+// The index of an image's key in its palette, or 256 for none (no key, or one the image never uses).
+__attribute__((always_inline)) static inline unsigned img_key_index(const gfx3d_image_t *im,
+                                                                    const uint16_t *pal) {
+  const unsigned n = im->ncol, k = pal_find(pal, n, im->key);
+  return im->key && k < n && pal[k] == im->key ? k : 256u;
+}
+
+// Image `slot`'s palette in spr_pals_t for this gfx3d_end, in host order or the target's, made now
+// (an image of indices: ncol is not IMG_RGB565): [0] is the key's index, 256 for none, and the
+// colours follow. NULL for a palette that finds no room.
 GFX3D_LOAD_FUNC static const uint16_t *spr_palette_make(gfx3d_t *g, unsigned slot, bool host,
                                                         bool swap) {
   spr_pals_t *const p = (spr_pals_t *)(void *)((uint8_t *)s_fog_lut + SPR_PALS_AT);
@@ -1875,20 +1926,14 @@ GFX3D_LOAD_FUNC static const uint16_t *spr_palette_make(gfx3d_t *g, unsigned slo
   }
   uint16_t *const at = &p->at[2u * slot + host];
   if (*at == SPR_PAL_NONE) {
-    // Only ever on the first core: gfx3d_end indexes every image before it splits a scene.
-    if (!g->img[slot].ncol && !img_index(g, slot)) {
-      make_unlock();
-      return NULL;
-    }
     const gfx3d_image_t *const im = &g->img[slot];
     const unsigned n = im->ncol;
     if (p->used + 1u + n > sizeof p->pal / sizeof p->pal[0]) {
       __atomic_store_n(at, (uint16_t)SPR_PAL_FULL, __ATOMIC_RELEASE);
     } else {
       uint16_t *const d = &p->pal[p->used];
-      const uint16_t *const src = pal_at(im->px, (size_t)im->w * im->h);
-      const unsigned k = pal_find(src, n, im->key);
-      d[0] = (uint16_t)(im->key && k < n && src[k] == im->key ? k : 256u);
+      const uint16_t *const src = img_pal(im);
+      d[0] = (uint16_t)img_key_index(im, src);
       for (unsigned i = 0; i < n; i++) d[1u + i] = host ? src[i] : disp_px(src[i], swap);
       __atomic_store_n(at, p->used, __ATOMIC_RELEASE);
       p->used = (uint16_t)(p->used + 1u + n);
@@ -1916,15 +1961,67 @@ __attribute__((always_inline)) static inline const uint16_t *spr_palette(gfx3d_t
   return spr_palette_make(g, slot, host, swap);
 }
 
+// A sprite of an image of palette indices with no palette made for it in the lent block (no block,
+// no room left there, or another context's image): through the image's own palette, in host order,
+// each colour put in the target's byte order, or into the fog's tables, or mixed into the fog, as
+// it is drawn. The pixels and return of the RGB565 blits raster_sprite would call (disp_idx_px).
+// Cold, out of line: on the device the lent block is nearly always there and has room.
+GFX3D_SPRITE_OWN static uint32_t raster_sprite_own(const gfx3d_image_t *im, const gfx3d_target_t *t,
+                                                  const disp_clip_t *c, int x, int y, int sx,
+                                                  int sy, int sw, int sh, int w, int h,
+                                                  const uint16_t *lut, uint16_t fogc,
+                                                  unsigned level) {
+  const uint8_t *const ix = img_idx(im);
+  const uint16_t *const pal = img_pal(im);
+  const unsigned kidx = img_key_index(im, pal);
+  const int iw = im->w;
+  const bool swap = t->swap;
+#ifdef GFX3D_TEST
+  gfx3d_test_idx_own++;
+#endif
+  // Replayed where the RGB565 path replays: keyed, magnified, with the block.
+  disp_run_t *const runs = im->key && h > sh && s_fog_lut ? s_runs[GFX3D_CORE_ID()] : NULL;
+  if (lut)
+    return runs ? disp_blit_scaled_rect_idx_lut_runs(t->fb, t->stride, c, x, y, ix, iw, sx, sy, sw,
+                                                     sh, w, h, kidx, pal, lut, runs, SPR_RUNS)
+                : disp_blit_scaled_rect_idx_lut(t->fb, t->stride, c, x, y, ix, iw, sx, sy, sw, sh, w,
+                                                h, kidx, pal, lut);
+  if (runs)
+    return level ? disp_scaled_keyed_idx(t->fb, t->stride, c, x, y, ix, iw, sx, sy, sw, sh, w, h,
+                                         kidx, pal, DISP_IDX_FOG, NULL, swap, fogc, level, runs,
+                                         SPR_RUNS)
+                 : disp_scaled_keyed_idx(t->fb, t->stride, c, x, y, ix, iw, sx, sy, sw, sh, w, h,
+                                         kidx, pal, DISP_IDX_SWAP, NULL, swap, 0, 0, runs, SPR_RUNS);
+  return level ? disp_scaled_idx(t->fb, t->stride, c, x, y, ix, iw, sx, sy, sw, sh, w, h, kidx, pal,
+                                 DISP_IDX_FOG, NULL, swap, fogc, level)
+               : disp_scaled_idx(t->fb, t->stride, c, x, y, ix, iw, sx, sy, sw, sh, w, h, kidx, pal,
+                                 DISP_IDX_SWAP, NULL, swap, 0, 0);
+}
+
 // A sprite record. The one-texel and 2 x 2 ones, which are most of a valley's, skip the
 // blitter's setup: the pixels are the ones it would make, sampled the same way.
 // pixels counts what the call covers inside the clip, the keyed ones too.
 GFX3D_SPRITE_FUNC static void raster_sprite(gfx3d_t *g, const gfx3d_target_t *t,
                                             const disp_clip_t *c, const gfx3d_rec_t *r) {
+  const unsigned slot = r->u.spr.slot;
   const uint16_t *data;
   int iw, ih;
   uint16_t key;
-  if (!t->sprite || !t->sprite(t->ud, r->u.spr.slot, &data, &iw, &ih, &key)) return;
+  // A context's own image (the target's function is gfx3d_image_resolve) is read here, as it is
+  // held: im is set for one of palette indices, which has no RGB565 pixels (data NULL).
+  const gfx3d_image_t *im = NULL;
+  if (t->sprite == gfx3d_image_resolve) {
+    const gfx3d_t *const ig = (const gfx3d_t *)t->ud;
+    if (!ig || slot >= (unsigned)ig->nimg) return;
+    const gfx3d_image_t *const own = &ig->img[slot];
+    iw = own->w;
+    ih = own->h;
+    key = own->key;
+    data = own->ncol == IMG_RGB565 ? (const uint16_t *)own->data : NULL;
+    if (!data) im = own;
+  } else if (!t->sprite || !t->sprite(t->ud, (int)slot, &data, &iw, &ih, &key)) {
+    return;
+  }
   const int sw = r->u.spr.sw, sh = r->u.spr.sh;
   if (r->u.spr.sx + sw > iw || r->u.spr.sy + sh > ih) return;  // the image is smaller than when it was queued
   const int x = r->u.spr.x, y = r->u.spr.y, w = r->u.spr.w, h = r->u.spr.h;
@@ -1944,16 +2041,18 @@ GFX3D_SPRITE_FUNC static void raster_sprite(gfx3d_t *g, const gfx3d_target_t *t,
     // Destination (dx, dy) samples source (sx + dx * sw / w, sy + dy * sh / h); with w, h
     // at most 2, dx * sw / w is 0 or sw / 2.
     const int colx[2] = {0, sw / 2}, rowy[2] = {0, sh / 2};
+    const uint8_t *const tix = im ? img_idx(im) : NULL;
+    const uint16_t *const tpal = im ? img_pal(im) : NULL;
     uint32_t covered = 0;
     for (int dy = 0; dy < h; dy++) {
       const int py = y + dy;
       if (py < c->y0 || py > c->y1) continue;
-      const uint16_t *const sp = data + (size_t)(sy + rowy[dy]) * (size_t)iw + sx;
+      const size_t at = (size_t)(sy + rowy[dy]) * (size_t)iw + (size_t)sx;
       for (int dx = 0; dx < w; dx++) {
         const int px = x + dx;
         if (px < c->x0 || px > c->x1) continue;
         covered++;
-        const uint16_t v = sp[colx[dx]];
+        const uint16_t v = tix ? tpal[tix[at + colx[dx]]] : data[at + colx[dx]];
         if (key && v == key) continue;
         t->fb[(ptrdiff_t)py * t->stride + px] =
             lut     ? disp_fog_lut_px(lut, v)
@@ -1964,37 +2063,37 @@ GFX3D_SPRITE_FUNC static void raster_sprite(gfx3d_t *g, const gfx3d_target_t *t,
     RSTAT(g, pixels) += covered;
     return;
   }
-  // The context's own image, as gfx3d_image_resolve hands it, of at most 256 colours: from its
-  // indices, a byte a texel, through the same sampling to the same pixels, unless its palette
-  // finds no room. Making the indices replaces its block (img_index): its pixels are the new one's.
-  const unsigned slot = r->u.spr.slot;
-  if (s_fog_lut && slot < (unsigned)g->nimg && g->img[slot].ncol != IMG_NO_IDX &&
-      g->img[slot].px == data && g->img[slot].key == key && g->img[slot].w == iw) {
-    const uint16_t *const pal = spr_palette(g, slot, lut != NULL, t->swap);
-    data = g->img[slot].px;
-    if (pal) {
-      const uint8_t *const ix = idx_at(data, (size_t)iw * g->img[slot].h);
-      const unsigned kidx = pal[0];
-#ifdef GFX3D_TEST
-      gfx3d_test_idx_sprites++;
-      gfx3d_test_idx_by_slot[slot]++;
-#endif
-      if (key && h > sh) {  // replayed, as below
-        disp_run_t *const runs = s_runs[GFX3D_CORE_ID()];
-        RSTAT(g, pixels) += lut ? disp_blit_scaled_rect_idx_lut_runs(t->fb, t->stride, c, x, y, ix, iw,
-                                                                    sx, sy, sw, sh, w, h, kidx,
-                                                                    pal + 1, lut, runs, SPR_RUNS)
-                               : disp_blit_scaled_rect_idx_runs(t->fb, t->stride, c, x, y, ix, iw, sx,
-                                                                sy, sw, sh, w, h, kidx, pal + 1,
-                                                                runs, SPR_RUNS);
-      } else {
-        RSTAT(g, pixels) += lut ? disp_blit_scaled_rect_idx_lut(t->fb, t->stride, c, x, y, ix, iw, sx,
-                                                               sy, sw, sh, w, h, kidx, pal + 1, lut)
-                               : disp_blit_scaled_rect_idx(t->fb, t->stride, c, x, y, ix, iw, sx, sy,
-                                                           sw, sh, w, h, kidx, pal + 1);
-      }
+  // An image of palette indices: through its palette made for this gfx3d_end in the lent block, a
+  // byte a texel, to the pixels its RGB565 drew; or, with no block, no room left in it or another
+  // context's image, through its own palette (raster_sprite_own).
+  if (im) {
+    const uint16_t *const pal =
+        s_fog_lut && im == &g->img[slot] ? spr_palette(g, slot, lut != NULL, t->swap) : NULL;
+    const uint8_t *const ix = img_idx(im);
+    if (!pal) {
+      RSTAT(g, pixels) += raster_sprite_own(im, t, c, x, y, sx, sy, sw, sh, w, h, lut, fogc, level);
       return;
     }
+    const unsigned kidx = pal[0];
+#ifdef GFX3D_TEST
+    gfx3d_test_idx_sprites++;
+    gfx3d_test_idx_by_slot[slot]++;
+#endif
+    if (key && h > sh) {  // replayed, as below
+      disp_run_t *const runs = s_runs[GFX3D_CORE_ID()];
+      RSTAT(g, pixels) += lut ? disp_blit_scaled_rect_idx_lut_runs(t->fb, t->stride, c, x, y, ix, iw,
+                                                                  sx, sy, sw, sh, w, h, kidx,
+                                                                  pal + 1, lut, runs, SPR_RUNS)
+                             : disp_blit_scaled_rect_idx_runs(t->fb, t->stride, c, x, y, ix, iw, sx,
+                                                              sy, sw, sh, w, h, kidx, pal + 1,
+                                                              runs, SPR_RUNS);
+    } else {
+      RSTAT(g, pixels) += lut ? disp_blit_scaled_rect_idx_lut(t->fb, t->stride, c, x, y, ix, iw, sx,
+                                                             sy, sw, sh, w, h, kidx, pal + 1, lut)
+                             : disp_blit_scaled_rect_idx(t->fb, t->stride, c, x, y, ix, iw, sx, sy,
+                                                         sw, sh, w, h, kidx, pal + 1);
+    }
+    return;
   }
   // A keyed sprite taller on screen than its source part repeats source rows: those replay the
   // row above's runs, kept after the fog's tables (with the tables, so lut is set when level is).
@@ -2263,8 +2362,8 @@ __attribute__((weak)) bool gfx3d_stack_call(void *lo, size_t bytes, void (*fn)(v
 }
 
 // What gfx3d_end's fills and raster run on, at the end of its lent SRAM. Meander's whole run
-// peaks at 744 B on the device (the `stack` dev command's raster_peak), interrupts' frames and
-// an image's indices made at its first sprite (img_index, its scratch on the heap) included; a
+// peaked at 744 B on the device (the `stack` dev command's raster_peak), interrupts' frames and
+// what was then an image's indices made at its first sprite included (now at gfx3d_image_add); a
 // Lua scene's, its sprite through Lua's sprite function, 456 B (the hardware E2E's gfx3d_scene);
 // the rest is margin. An overflow is a STKOF HardFault (app_stack_call_lent).
 #define END_STACK_BYTES 2048u
@@ -2400,17 +2499,13 @@ void gfx3d_end(gfx3d_t *g, const gfx3d_target_t *t) {
   s_fog_made = 0;
   s_runs[0] = s_fog_lut ? (disp_run_t *)(void *)((uint8_t *)s_fog_lut + FOG_LUT_BYTES) : NULL;
   // Two cores only where there are no sprites or they are the context's own (the second core
-  // calls nothing of the app's, such as Lua's sprite function), and enough rows to be worth it. Every image indexed first, here: img_index allocates
-  // and frees, which the second core must not, and replaces an image's block, which it may be
-  // reading. Once per image: afterwards ncol says it is done.
+  // calls nothing of the app's, such as Lua's sprite function), and enough rows to be worth it.
+  // Nothing either core does allocates: an image's indices are made at gfx3d_image_add.
   if (!g->mirror) s_par_frame++;
   const unsigned mode = s_par_modes[s_par_frame & 1u];
   const bool may = (!g->has_sprites || !t->sprite || t->sprite == gfx3d_image_resolve) &&
                    e.c.y1 - e.c.y0 >= 31 && e.c.x1 - e.c.x0 >= 31;
   e.par = (uint8_t)(may ? mode : GFX3D_PAR_OFF);
-  if (e.par != GFX3D_PAR_OFF && s_fog_lut && t->ud == g)
-    for (int i = 0; i < g->nimg; i++)
-      if (!g->img[i].ncol) (void)img_index(g, (unsigned)i);
   uint32_t acc0, hit0, acc1, hit1;
   gfx3d_par_cache(&acc0, &hit0);
   const uint32_t t0 = gfx3d_par_now();

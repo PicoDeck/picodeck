@@ -35,7 +35,8 @@ SECTIONS
            indices and palettes, which runs once an image or a gfx3d_end. The slot ends 8 KB
            later than it did (28012, not 19820), so nothing after it moved.
            tools/check_hot_text.py fails the build unless each blit is at its symbol below.
-           Each has a little room before the next (230, 92, 10 B, then 6.2 KB): one that outgrows
+           Each has a little room before the next (230, 92, 10 B, then 2.5 KB after the fallback
+           below; the indices' and palettes' code has 3.3 KB before the first): one that outgrows
            it fails the link here. Then move it and what follows by 8 KB (the slot 8 KB longer,
            its following offsets 8 KB on: every set kept), or else to other sets, and measure. */
         *src/os/gfx3d.c.o(.gfx3d_load_text)
@@ -51,6 +52,9 @@ SECTIONS
         . = __hot_gfx_sprite__ + 20772;  /* disp_blit_scaled_rect_lut_runs + 8 KB */
         __hot_gfx_idx_lut_runs__ = .;
         *src/os/gfx3d.c.o(.gfx3d_sprite_idx_lut_runs_text)
+        /* Then what draws a sprite of indices through its image's own palette, where gfx3d_end has
+           made none for it (no lent block, or no room left in it): cold on the device. */
+        *src/os/gfx3d.c.o(.gfx3d_sprite_own_text)
         . = __hot_gfx_sprite__ + 28012;
         *src/os/gfx3d.c.o(.text* .rodata*)
         *src/os/lua_bridge_gfx3d.c.o(.text* .rodata*)
