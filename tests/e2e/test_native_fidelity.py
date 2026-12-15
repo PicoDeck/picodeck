@@ -123,6 +123,34 @@ def test_qmi_heap_is_the_devices_size(simulator):
     assert "QMI 0 0" in log, log
 
 
+def _shared(log):
+    import re
+    m = re.search(r"QMI shared (\d+) (\d+) (\d+) image (\d) held (\d)", log)
+    assert m, log
+    return [int(g) for g in m.groups()]
+
+
+def test_qmi_shares_the_heap_with_the_os_on_the_real_umm(sim_factory, test_sd_card):
+    # --real-umm, the device's heap: a 2 MB image (umm_malloc) leaves qmiAlloc
+    # 2 MB less, it comes back when the image is freed, and with qmiAlloc
+    # holding all but 1 MB the image is refused. (Buck Graves loaded every level
+    # in the simulator and none on the device, out of this heap.)
+    sim = sim_factory(test_sd_card, extra_args=["--real-umm"])
+    _, log = _run(sim, "qmi_shared")
+    before, with_image, after, image, held = _shared(log)
+    assert image == 1, log
+    assert before - with_image >= 2048, log
+    assert abs(after - before) <= 8, log
+    assert held == 0, log
+
+
+def test_qmi_and_the_os_stay_apart_on_the_counting_heap(simulator):
+    # The counting allocator (ASan's) is not the device's heap: no sharing there.
+    _, log = _run(simulator, "qmi_shared")
+    before, with_image, after, image, held = _shared(log)
+    assert image == 1 and held == 1 and before == with_image == after, log
+
+
 # --- The image limit ---------------------------------------------------------
 
 def _load(sim, name, memsz):

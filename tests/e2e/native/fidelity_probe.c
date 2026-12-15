@@ -126,6 +126,42 @@ static void qmi_budget(void) {
     A->sys->log("QMI 0 %d", A->psram->qmiAlloc(0) != NULL);
 }
 
+// The largest block qmiAlloc gives now, to 4 KB.
+static uint32_t qmi_largest(void) {
+    uint32_t lo = 0, hi = 8 * MB;
+    while (hi - lo > 4096) {
+        uint32_t mid = (lo + (hi - lo) / 2) & ~4095u;
+        void *p = mid ? A->psram->qmiAlloc(mid) : NULL;
+        if (p) {
+            A->psram->qmiFree(p);
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    return lo;
+}
+
+// On the device qmiAlloc and the OS's allocations for the app (an image here)
+// share one heap: a 2 MB image leaves qmiAlloc less, and with most of it held
+// the image is refused. In KB: the largest before, with the image, after it.
+static void qmi_shared(void) {
+    // A small image first: the OS's table of the app's handles is made on the
+    // first, and would otherwise land after the big one and split its hole.
+    A->graphics->free(A->graphics->newBlank(8, 8));
+    uint32_t before = qmi_largest();
+    pcimage_t img = A->graphics->newBlank(1024, 1024);
+    uint32_t with = qmi_largest();
+    A->graphics->free(img);
+    uint32_t after = qmi_largest();
+    void *hold = A->psram->qmiAlloc(before - MB);
+    pcimage_t refused = A->graphics->newBlank(1024, 1024);
+    A->sys->log("QMI shared %u %u %u image %d held %d", (unsigned)(before / 1024), (unsigned)(with / 1024),
+                (unsigned)(after / 1024), img != NULL, refused != NULL);
+    A->graphics->free(refused);
+    A->psram->qmiFree(hold);
+}
+
 // --- faults ---------------------------------------------------------------
 
 __attribute__((noinline)) static uint32_t burn(uint32_t bytes) {
@@ -255,6 +291,7 @@ __attribute__((noinline)) static void run_mode(const char *m) {
     else if (is(m, "qmi_recycle")) qmi_recycle();
     else if (is(m, "qmi_merge")) qmi_merge();
     else if (is(m, "qmi_budget")) qmi_budget();
+    else if (is(m, "qmi_shared")) qmi_shared();
     else if (is(m, "brightness")) brightness();
     else if (is(m, "loop_before_play") || is(m, "loop_off_while_looping")) player(m);
     else if (is(m, "http_get") || is(m, "http_post")) http(m);

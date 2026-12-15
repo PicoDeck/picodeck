@@ -19,6 +19,7 @@
 #include "hal/hal_input.h"
 #include "hal/hal_sdcard.h"
 #include "hal/hal_timing.h"
+#include "umm_malloc.h"
 
 // Display functions (from simulator stubs)
 extern void display_clear_clip_rect(void);
@@ -170,13 +171,24 @@ uint32_t arena_write_buffer(uc_engine *uc, const void *data, uint32_t len) {
 // device's block, so many small requests run out as they do there. The list
 // lives on the host: nothing is written into emulated memory, and a reused block
 // keeps its old bytes (umm_malloc does not zero either).
+//
+// On the device the app's image and stack, its qmiAlloc blocks and the OS's own
+// allocations for it (gfx3d's meshes and image copies, samples, images) share one
+// umm heap. Under --real-umm each of the app's is shadowed by a umm_malloc block
+// of its size on the simulator's device-sized arena, so the two run out together
+// as they do there: a qmiAlloc the arena can't shadow fails, and what the app
+// holds leaves the OS less. Without --real-umm (the counting allocator) there is
+// no shadow and the two heaps stay apart.
 // =============================================================================
 
 typedef struct {
     uint32_t off;
     uint32_t size;
     bool used;
+    void *shadow;  // its umm block under --real-umm, else NULL
 } heap_span_t;
+
+static void *s_image_shadow = NULL;  // the image and the stack, under --real-umm
 
 static heap_span_t *s_heap_spans = NULL;
 static int s_heap_count = 0;
@@ -205,12 +217,20 @@ static void heap_span_remove(int at) {
             (size_t)(s_heap_count - at) * sizeof(*s_heap_spans));
 }
 
-// `limit` bytes are free, all in one span.
+// `limit` bytes are free, all in one span. Gives back every shadow, the image's
+// too (an app's end, or the next one's start).
 static void heap_reset(uint32_t limit) {
+    for (int i = 0; i < s_heap_count; i++)
+        if (s_heap_spans[i].shadow)
+            umm_free(s_heap_spans[i].shadow);
+    if (s_image_shadow) {
+        umm_free(s_image_shadow);
+        s_image_shadow = NULL;
+    }
     s_heap_limit = limit;
     s_heap_count = 0;
     if (limit > 0)
-        heap_span_insert(0, (heap_span_t){0, limit, false});
+        heap_span_insert(0, (heap_span_t){0, limit, false, NULL});
 }
 
 uint32_t heap_alloc(uint32_t size) {
@@ -222,10 +242,17 @@ uint32_t heap_alloc(uint32_t size) {
         if (span->used || span->size < size)
             continue;
         uint32_t off = span->off, left = span->size - size;
-        if (left > 0 && !heap_span_insert(i + 1, (heap_span_t){off + size, left, false}))
+        void *shadow = NULL;
+        if (sim_umm_is_real() && !(shadow = umm_malloc(size)))
+            return 0;  // the shared heap has no room: as on the device
+        if (left > 0 && !heap_span_insert(i + 1, (heap_span_t){off + size, left, false, NULL})) {
+            if (shadow)
+                umm_free(shadow);
             return 0;
+        }
         s_heap_spans[i].size = size;
         s_heap_spans[i].used = true;
+        s_heap_spans[i].shadow = shadow;
         return EMU_HEAP_BASE + off;
     }
     return 0;
@@ -240,6 +267,10 @@ void heap_free(uint32_t addr) {
         if (span->off != off || !span->used)
             continue;
         span->used = false;
+        if (span->shadow) {
+            umm_free(span->shadow);
+            span->shadow = NULL;
+        }
         if (i + 1 < s_heap_count && !s_heap_spans[i + 1].used) {
             span->size += s_heap_spans[i + 1].size;
             heap_span_remove(i + 1);
@@ -482,6 +513,15 @@ static bool load_elf(uc_engine *uc, const char *path, uint32_t *out_entry) {
         return false;
     }
     heap_reset(DEVICE_HEAP_SIZE - DEVICE_STACK_SIZE - image_size);
+    if (sim_umm_is_real() && !(s_image_shadow = umm_malloc(image_size + DEVICE_STACK_SIZE))) {
+        char detail[64];
+        snprintf(detail, sizeof(detail), "image and stack need %uK, the heap has less",
+                 (image_size + DEVICE_STACK_SIZE) / 1024u);
+        load_refused("ELF: out of PSRAM", detail);
+        free(phdrs);
+        fclose(f);
+        return false;
+    }
 
     printf("[UNICORN] ELF image: %u bytes (vaddr 0x%08x..0x%08x)\n",
            image_size, mem_min, plan.mem_max);
@@ -883,10 +923,12 @@ bool unicorn_run_app(const char *elf_path, const char *app_dir,
 
     uc_close(uc);
     g_uc = NULL;
+    heap_reset(0);  // the shadows go back to the shared heap with the app
     return ok;
 
 fail:
     uc_close(uc);
     g_uc = NULL;
+    heap_reset(0);
     return false;
 }
