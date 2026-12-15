@@ -146,6 +146,8 @@ int app_res_release_all(void (*release)(int kind, void *h));
 
 // Handles currently tracked (0 when no app is running).
 int app_res_count(void);
+// The entries the table has room for now (tests).
+int app_res_capacity(void);
 
 // ── Per-app config store (the native API's appconfig->load) ──────────────────
 // Bind the per-app store to `app_id` only if it names the running app

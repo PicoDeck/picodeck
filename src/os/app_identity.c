@@ -219,6 +219,24 @@ bool app_res_track(int kind, void *h) {
     return true;
 }
 
+// Halves the table once it is a quarter full. Left at its peak it would stay wherever it last
+// grew: for an app that makes thousands of handles (a 3D level's meshes) that is among them, and
+// once they are freed it splits the heap the app gets back. The smaller copy goes to the first
+// hole that fits, low in the heap. Out of memory, the big one is kept.
+static void app_res_shrink(app_identity_t *me) {
+    if (me->cap_res <= APP_RES_INITIAL_CAP || me->n_res > me->cap_res / 4)
+        return;
+    int cap = me->cap_res / 2;
+    app_res_t *smaller = (app_res_t *)umm_malloc((size_t)cap * sizeof(*smaller));
+    if (!smaller)
+        return;
+    if (me->n_res)
+        memcpy(smaller, me->res, (size_t)me->n_res * sizeof(*smaller));
+    umm_free(me->res);
+    me->res = smaller;
+    me->cap_res = cap;
+}
+
 bool app_res_untrack(int kind, void *h) {
     if (!s_identity || !h)
         return false;
@@ -227,6 +245,7 @@ bool app_res_untrack(int kind, void *h) {
     for (int i = me->n_res - 1; i >= 0; i--) {
         if (me->res[i].handle == h && me->res[i].kind == kind) {
             me->res[i] = me->res[--me->n_res];
+            app_res_shrink(me);
             return true;
         }
     }
@@ -250,6 +269,10 @@ int app_res_release_all(void (*release)(int kind, void *h)) {
 
 int app_res_count(void) {
     return s_identity ? s_identity->n_res : 0;
+}
+
+int app_res_capacity(void) {
+    return s_identity ? s_identity->cap_res : 0;
 }
 
 // ── Per-app config store ─────────────────────────────────────────────────────

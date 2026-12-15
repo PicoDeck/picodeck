@@ -132,6 +132,29 @@ static void test_res_track_release(void) {
 
 // ── app_config_load_own ─────────────────────────────────────────────────────
 
+// The table's room follows what it holds back down: left at its peak it stays wherever it last
+// grew, which for an app that makes a level's thousands of meshes is among them, and once they
+// are freed it splits the heap the app gets back (Buck Graves: the largest block 3,392 KB before
+// a level and its renderer, 1,876 KB after both were freed).
+static void test_res_shrinks_as_it_empties(void) {
+  app_entry_t app = make_app("com.test.shrink");
+  app.type = APP_TYPE_NATIVE;
+  CHECK(app_identity_begin(&app));
+  static int objs[5000];
+  for (int i = 0; i < 5000; i++) CHECK(app_res_track(1, &objs[i]));
+  CHECK(app_res_capacity() >= 5000);
+  for (int i = 10; i < 5000; i++) CHECK(app_res_untrack(1, &objs[i]));
+  CHECK_EQ_INT(app_res_count(), 10);
+  CHECK(app_res_capacity() <= 64);
+  for (int i = 0; i < 10; i++) CHECK(app_res_untrack(1, &objs[i]));  // the rest still there
+  CHECK_EQ_INT(app_res_count(), 0);
+  for (int i = 0; i < 40; i++) CHECK(app_res_track(1, &objs[i]));  // and it grows again
+  CHECK_EQ_INT(app_res_count(), 40);
+  s_n_released = 0;
+  CHECK_EQ_INT(app_res_release_all(record_release), 40);
+  app_identity_end();
+}
+
 static void test_config_own_id(void) {
   app_entry_t app = make_app("com.test.cfg");
   CHECK(app_identity_begin(&app));
@@ -258,6 +281,7 @@ int main(void) {
   test_capacity();
   test_res_no_app();
   test_res_track_release();
+  test_res_shrinks_as_it_empties();
   test_config_own_id();
   return check_report("test_app_files");
 }
