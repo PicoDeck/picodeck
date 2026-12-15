@@ -28,6 +28,15 @@ typedef struct {
     void *handle;
 } app_res_t;
 
+// The handles are kept in fixed chunks that never move, oldest first: entries pack into the
+// oldest chunks and a chunk is freed as soon as it empties, so nothing of the list is left among
+// a burst of handles (a 3D level's thousands of meshes) once they are freed.
+#define APP_RES_CHUNK 128
+typedef struct app_res_chunk {
+    struct app_res_chunk *prev;          // the older chunk, NULL for the oldest
+    app_res_t e[APP_RES_CHUNK];
+} app_res_chunk_t;
+
 typedef struct {
     char id[80];             // app.json id, folded to lower case, validated
     char dir[128];           // "/apps/<dir>" (the bundle, read-only)
@@ -45,8 +54,8 @@ typedef struct {
     bool dir_flat;           // app dir readable one level deep only (a Run script script)
     int n_open_files;                    // app_files_* (below)
     void *open_files[APP_FILES_MAX];     // sdcard_fopen handles
-    app_res_t *res;                      // app_res_* (below), umm_malloc'd
-    int n_res, cap_res;
+    app_res_chunk_t *res;                // app_res_* (below): the newest chunk, umm_malloc'd
+    int n_res, cap_res;                  // cap_res: APP_RES_CHUNK a chunk
 } app_identity_t;
 
 // Say what the NEXT app_identity_begin should record: the file the app is

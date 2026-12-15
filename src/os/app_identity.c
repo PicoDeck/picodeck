@@ -105,6 +105,8 @@ bool app_identity_begin(const app_entry_t *app) {
     return true;
 }
 
+static void app_res_free_chunks(app_res_chunk_t *c);
+
 void app_identity_end(void) {
     appconfig_unbind();
     if (s_identity) {
@@ -117,8 +119,7 @@ void app_identity_end(void) {
         if (s_identity->n_res)
             printf("[APP] WARNING: %d handle(s) of '%s' never released\n",
                    s_identity->n_res, s_identity->name);
-        if (s_identity->res)
-            umm_free(s_identity->res);
+        app_res_free_chunks(s_identity->res);
         umm_free(s_identity);
         s_identity = NULL;
     }
@@ -195,46 +196,31 @@ int app_files_open_count(void) {
 
 // ── Per-app handles (native apps) ────────────────────────────────────────────
 
-#define APP_RES_INITIAL_CAP 16
+static void app_res_free_chunks(app_res_chunk_t *c) {
+    while (c) {
+        app_res_chunk_t *prev = c->prev;
+        umm_free(c);
+        c = prev;
+    }
+}
 
 bool app_res_track(int kind, void *h) {
     if (!s_identity || !h)
         return false;
     app_identity_t *me = s_identity;
     if (me->n_res == me->cap_res) {
-        int cap = me->cap_res ? me->cap_res * 2 : APP_RES_INITIAL_CAP;
-        app_res_t *grown = (app_res_t *)umm_malloc((size_t)cap * sizeof(*grown));
-        if (!grown)
+        app_res_chunk_t *c = (app_res_chunk_t *)umm_malloc(sizeof(*c));
+        if (!c)
             return false;
-        if (me->n_res)
-            memcpy(grown, me->res, (size_t)me->n_res * sizeof(*grown));
-        if (me->res)
-            umm_free(me->res);
-        me->res = grown;
-        me->cap_res = cap;
+        c->prev = me->res;
+        me->res = c;
+        me->cap_res += APP_RES_CHUNK;
     }
-    me->res[me->n_res].kind = kind;
-    me->res[me->n_res].handle = h;
+    app_res_t *e = &me->res->e[me->n_res % APP_RES_CHUNK];
+    e->kind = kind;
+    e->handle = h;
     me->n_res++;
     return true;
-}
-
-// Halves the table once it is a quarter full. Left at its peak it would stay wherever it last
-// grew: for an app that makes thousands of handles (a 3D level's meshes) that is among them, and
-// once they are freed it splits the heap the app gets back. The smaller copy goes to the first
-// hole that fits, low in the heap. Out of memory, the big one is kept.
-static void app_res_shrink(app_identity_t *me) {
-    if (me->cap_res <= APP_RES_INITIAL_CAP || me->n_res > me->cap_res / 4)
-        return;
-    int cap = me->cap_res / 2;
-    app_res_t *smaller = (app_res_t *)umm_malloc((size_t)cap * sizeof(*smaller));
-    if (!smaller)
-        return;
-    if (me->n_res)
-        memcpy(smaller, me->res, (size_t)me->n_res * sizeof(*smaller));
-    umm_free(me->res);
-    me->res = smaller;
-    me->cap_res = cap;
 }
 
 bool app_res_untrack(int kind, void *h) {
@@ -242,10 +228,23 @@ bool app_res_untrack(int kind, void *h) {
         return false;
     app_identity_t *me = s_identity;
     // Newest first: apps usually free what they made last.
-    for (int i = me->n_res - 1; i >= 0; i--) {
-        if (me->res[i].handle == h && me->res[i].kind == kind) {
-            me->res[i] = me->res[--me->n_res];
-            app_res_shrink(me);
+    app_res_chunk_t *c = me->res;
+    int j = (me->n_res - 1) % APP_RES_CHUNK;
+    for (int i = me->n_res - 1; i >= 0; i--, j--) {
+        if (j < 0) {
+            c = c->prev;
+            j = APP_RES_CHUNK - 1;
+        }
+        if (c->e[j].handle == h && c->e[j].kind == kind) {
+            // The newest entry fills the gap; a chunk left empty goes at once.
+            c->e[j] = me->res->e[(me->n_res - 1) % APP_RES_CHUNK];
+            me->n_res--;
+            if (me->n_res % APP_RES_CHUNK == 0) {
+                app_res_chunk_t *empty = me->res;
+                me->res = empty->prev;
+                me->cap_res -= APP_RES_CHUNK;
+                umm_free(empty);
+            }
             return true;
         }
     }
@@ -257,13 +256,18 @@ int app_res_release_all(void (*release)(int kind, void *h)) {
         return 0;
     // Detach first: release() must never see a handle twice, and anything it
     // tracks or untracks lands on a fresh list.
-    app_res_t *list = s_identity->res;
+    app_res_chunk_t *const list = s_identity->res, *c = list;
     int n = s_identity->n_res;
     s_identity->res = NULL;
     s_identity->n_res = s_identity->cap_res = 0;
-    for (int i = n - 1; i >= 0; i--)
-        release(list[i].kind, list[i].handle);
-    umm_free(list);
+    for (int i = n - 1, j = (n - 1) % APP_RES_CHUNK; i >= 0; i--, j--) {
+        if (j < 0) {
+            c = c->prev;
+            j = APP_RES_CHUNK - 1;
+        }
+        release(c->e[j].kind, c->e[j].handle);
+    }
+    app_res_free_chunks(list);
     return n;
 }
 
