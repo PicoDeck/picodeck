@@ -13,7 +13,8 @@
 
 #include "os.h"
 #include "os_overlay.h"
-#include "native_loader.h"   // native_file_adopt / native_file_drop
+#include "native_loader.h"   // native_file_adopt / native_file_drop, native_res_*
+#include "umm_malloc.h"
 #include "sdcard.h"
 #include "font_registry.h"
 #include "idle_dim.h"
@@ -91,8 +92,8 @@ bool sim_native_was_returned(void) {
 //     present: the Unicorn trampolines' EMU_FB_BASE rule, so an app that
 //     mixes raw pixels and drawing calls in one frame sees the drawing win;
 //   * fs->open adopts the handle, so the launcher's teardown closes it, and
-//     gfx3d's contexts and meshes are tracked as the firmware's per-launch table
-//     tracks them;
+//     psram->qmiAlloc's blocks and gfx3d's contexts and meshes are tracked as
+//     the firmware's per-launch table tracks them; psram has no PIO PSRAM;
 //   * entries the simulator has no implementation for stay NULL:
 //     sys->reboot and fs->browse.
 // No function-pointer casts: WebAssembly traps an indirect call whose type
@@ -413,6 +414,34 @@ static const picocalc_audio_t s_audio = {
     .pushSamples = audio_push_samples,
 };
 
+// ── PSRAM ──────────────────────────────────────────────────────────────────
+// No PIO PSRAM, as in the Unicorn trampolines: the pio entries say so and do
+// nothing. qmiAlloc is umm_malloc, adopted as the firmware's native loader
+// adopts it, so a block the app leaves is freed at the launch's teardown.
+
+static bool napi_pio_available(void) { return false; }
+static void napi_pio_read(uint32_t addr, uint8_t *dst, uint32_t len) {
+    (void)addr; (void)dst; (void)len;
+}
+static void napi_pio_write(uint32_t addr, const uint8_t *src, uint32_t len) {
+    (void)addr; (void)src; (void)len;
+}
+static void *napi_qmi_alloc(uint32_t size) {
+    return native_res_adopt(NATIVE_RES_QMI, umm_malloc(size));
+}
+static void napi_qmi_free(void *p) { native_res_drop(NATIVE_RES_QMI, p); }
+
+static const picocalc_psram_t s_psram = {
+    .pioAvailable = napi_pio_available,
+    .pioBulkAvailable = napi_pio_available,
+    .pioRead = napi_pio_read,
+    .pioWrite = napi_pio_write,
+    .pioBulkRead = napi_pio_read,
+    .pioBulkWrite = napi_pio_write,
+    .qmiAlloc = napi_qmi_alloc,
+    .qmiFree = napi_qmi_free,
+};
+
 // ── 3D ─────────────────────────────────────────────────────────────────────
 
 static pc3d_t napi_gfx3d_create(int capacity) {
@@ -434,6 +463,7 @@ void sim_native_api_wire(PicoCalcAPI *api) {
     api->perf = &s_perf;
     api->fs = &s_fs;
     api->audio = &s_audio;
+    api->psram = &s_psram;
     s_gfx3d = g_gfx3d_api;
     s_gfx3d.create = napi_gfx3d_create;
     s_gfx3d.destroy = napi_gfx3d_destroy;

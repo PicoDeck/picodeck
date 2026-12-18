@@ -165,10 +165,11 @@ void native_res_release(int kind, void *h) {
   // reads them, and gfx3d_free touches no mesh.
   case NATIVE_RES_GFX3D:      gfx3d_free((gfx3d_t *)h); break;
   case NATIVE_RES_GFX3D_MESH: gfx3d_tmesh_free((gfx3d_tmesh_t *)h); break;
-#ifndef PICODECK_SIMULATOR
-  // The simulator has no crypto, and its qmiAlloc is the emulator's own
-  // heap (gone with the Unicorn instance): neither is ever tracked there.
+  // Under Unicorn qmiAlloc is the emulator's own heap (gone with the
+  // instance) and never tracked; the web build's (sim_native_api.c) is.
   case NATIVE_RES_QMI:        umm_free(h); break;
+#ifndef PICODECK_SIMULATOR
+  // The simulator has no crypto.
   case NATIVE_RES_AES:        crypto_aes_free((crypto_aes_t *)h); break;
   case NATIVE_RES_ECDH:       crypto_ecdh_free((crypto_ecdh_t *)h); break;
 #endif

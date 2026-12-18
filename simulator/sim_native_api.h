@@ -36,7 +36,7 @@ void sim_native_app_end(void);
 
 #include "os.h"
 
-// Point api's display, sys, input, perf, fs, audio and gfx3d tables at the
+// Point api's display, sys, input, perf, fs, audio, psram and gfx3d tables at the
 // simulator's host implementations (sim_native_api.c). The other tables are
 // left as they are.
 void sim_native_api_wire(PicoCalcAPI *api);
