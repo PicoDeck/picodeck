@@ -132,6 +132,44 @@ static void test_res_track_release(void) {
 
 // ── app_config_load_own ─────────────────────────────────────────────────────
 
+// Nothing of the list is left among a burst of handles once they are freed: the entries pack into
+// the oldest chunks, which never move, and a chunk goes as soon as it empties. A list that grew
+// (or shrank) by copying ended wherever it last moved, among a level's freed meshes, splitting
+// the heap the app got back (Buck Graves: the largest block 3,392 KB before a level and its
+// renderer, 1,876 KB after both were freed).
+static int s_n_counted;
+static void count_release(int kind, void *h) {
+  (void)kind, (void)h;
+  s_n_counted++;
+}
+
+static void test_res_keeps_no_room_it_no_longer_needs(void) {
+  app_entry_t app = make_app("com.test.chunks");
+  app.type = APP_TYPE_NATIVE;
+  CHECK(app_identity_begin(&app));
+  static int objs[5000];
+  for (int i = 0; i < 10; i++) CHECK(app_res_track(1, &objs[i]));  // held all along
+  CHECK_EQ_INT(app_res_capacity(), APP_RES_CHUNK);
+  const app_res_chunk_t *const oldest = app_identity_current()->res;
+  for (int i = 10; i < 5000; i++) CHECK(app_res_track(1, &objs[i]));
+  CHECK(app_res_capacity() >= 5000 && app_res_capacity() < 5000 + APP_RES_CHUNK);
+  for (int i = 4999; i >= 2000; i--) CHECK(app_res_untrack(1, &objs[i]));  // newest first
+  for (int i = 10; i < 2000; i++) CHECK(app_res_untrack(1, &objs[i]));     // oldest first
+  CHECK_EQ_INT(app_res_count(), 10);
+  CHECK_EQ_INT(app_res_capacity(), APP_RES_CHUNK);
+  CHECK(app_identity_current()->res == oldest);  // the chunk from before the burst, unmoved
+  for (int i = 0; i < 10; i++) CHECK(app_res_untrack(1, &objs[i]));  // the ten still there
+  CHECK_EQ_INT(app_res_count(), 0);
+  CHECK_EQ_INT(app_res_capacity(), 0);  // and none at all once empty
+  for (int i = 0; i < 300; i++) CHECK(app_res_track(i % 3, &objs[i]));  // it grows again
+  CHECK_EQ_INT(app_res_count(), 300);
+  s_n_counted = 0;
+  CHECK_EQ_INT(app_res_release_all(count_release), 300);
+  CHECK_EQ_INT(s_n_counted, 300);
+  CHECK_EQ_INT(app_res_capacity(), 0);
+  app_identity_end();
+}
+
 static void test_config_own_id(void) {
   app_entry_t app = make_app("com.test.cfg");
   CHECK(app_identity_begin(&app));
@@ -148,13 +186,117 @@ static void test_config_own_id(void) {
   CHECK(appconfig_get_app_id() == NULL);
 }
 
+static void test_launch_file(void) {
+  app_entry_t app = make_app("com.test.file");
+  // A non-canonical path installs nothing (and no return flag with it).
+  app_identity_set_next_launch("/a//b", true, true);
+  CHECK(app_identity_begin(&app));
+  CHECK_STR(app_identity_current()->opened_file, "");
+  CHECK_STR(app_identity_current()->grant_dir, "");
+  CHECK(!app_identity_current()->returned);
+  app_identity_end();
+
+  // A path with no '/' at all installs no grant: neither the file nor a
+  // folder (set_next_launch refuses it; begin would install nothing either).
+  app_identity_set_next_launch("x.aa", true, false);
+  CHECK(app_identity_begin(&app));
+  CHECK_STR(app_identity_current()->opened_file, "");
+  CHECK_STR(app_identity_current()->grant_dir, "");
+  CHECK(!app_identity_may_read("/x.aa"));
+  app_identity_end();
+
+  // A root file: its folder is "/".
+  app_identity_set_next_launch("/x.aa", true, true);
+  CHECK(app_identity_begin(&app));
+  CHECK_STR(app_identity_current()->opened_file, "/x.aa");
+  CHECK_STR(app_identity_current()->grant_dir, "/");
+  CHECK(app_identity_current()->returned);
+  fs_access_t a;
+  app_identity_access(&a);
+  CHECK(fs_path_allowed_ex("/x.aa", true, &a));
+  CHECK(app_identity_may_read("/y.aa"));
+  CHECK(!app_identity_may_read("/d/y.aa"));
+  app_identity_end();
+
+  // The launch consumed it: the next gets nothing.
+  CHECK(app_identity_begin(&app));
+  CHECK_STR(app_identity_current()->opened_file, "");
+  CHECK(!app_identity_current()->returned);
+  CHECK(!app_identity_may_read("/x.aa"));
+  app_identity_end();
+
+  // A nested file: its parent folder.
+  app_identity_set_next_launch("/music/a/x.aa", true, false);
+  CHECK(app_identity_begin(&app));
+  CHECK_STR(app_identity_current()->grant_dir, "/music/a");
+  app_identity_end();
+}
+
+// The opened file's write grant follows the asking app's own write rights
+// (file_rw): without it the file is readable (a direct child of its folder)
+// and not writable; APP_FILE is the same either way.
+static void test_launch_file_write_follows_the_caller(void) {
+  app_entry_t app = make_app("com.test.rw");
+  fs_access_t a;
+
+  app_identity_set_next_launch("/music/a/x.aa", false, false);
+  CHECK(app_identity_begin(&app));
+  CHECK_STR(app_identity_current()->opened_file, "/music/a/x.aa");
+  CHECK_STR(app_identity_current()->grant_dir, "/music/a");
+  CHECK(!app_identity_current()->file_rw);
+  app_identity_access(&a);
+  CHECK(a.grant_file == NULL);
+  CHECK(app_identity_may_read("/music/a/x.aa"));
+  CHECK(app_identity_may_read("/music/a/y.aa"));
+  CHECK(!fs_path_allowed_ex("/music/a/x.aa", true, &a));
+  CHECK(!fs_path_allowed_ex("/music/a/y.aa", true, &a));
+  app_identity_end();
+
+  app_identity_set_next_launch("/music/a/x.aa", true, false);
+  CHECK(app_identity_begin(&app));
+  CHECK_STR(app_identity_current()->opened_file, "/music/a/x.aa");
+  CHECK(app_identity_current()->file_rw);
+  app_identity_access(&a);
+  CHECK(app_identity_may_read("/music/a/x.aa"));
+  CHECK(fs_path_allowed_ex("/music/a/x.aa", true, &a));
+  CHECK(!fs_path_allowed_ex("/music/a/y.aa", true, &a));  // the file only
+  app_identity_end();
+
+  // Taken by that launch: the next gets neither the file nor the flag.
+  CHECK(app_identity_begin(&app));
+  CHECK(!app_identity_current()->file_rw);
+  app_identity_access(&a);
+  CHECK(!fs_path_allowed_ex("/music/a/x.aa", true, &a));
+  app_identity_end();
+
+  // A return keeps the flag it is given (the session passes the hop's own).
+  app_identity_set_next_launch("/music/a/x.aa", false, true);
+  CHECK(app_identity_begin(&app));
+  CHECK(app_identity_current()->returned);
+  CHECK(!app_identity_current()->file_rw);
+  app_identity_access(&a);
+  CHECK(app_identity_may_read("/music/a/x.aa"));
+  CHECK(!fs_path_allowed_ex("/music/a/x.aa", true, &a));
+  app_identity_end();
+
+  // A refused (non-canonical) path keeps no flag either.
+  app_identity_set_next_launch("/music//a/x.aa", true, false);
+  CHECK(app_identity_begin(&app));
+  CHECK_STR(app_identity_current()->opened_file, "");
+  CHECK(!app_identity_current()->file_rw);
+  app_identity_end();
+}
+
 int main(void) {
   sdfake_reset();
+  test_launch_file();
+  test_launch_file_write_follows_the_caller();
   test_no_app();
   test_track_untrack();
   test_capacity();
   test_res_no_app();
   test_res_track_release();
+  test_res_keeps_no_room_it_no_longer_needs();
   test_config_own_id();
   return check_report("test_app_files");
 }

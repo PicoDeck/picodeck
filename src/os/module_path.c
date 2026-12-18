@@ -9,6 +9,7 @@ bool module_path(const char *name, size_t len, const char *base, char *out,
                  size_t out_size) {
   if (!name || !base || !out || len == 0 || len > MODULE_NAME_MAX) return false;
   size_t blen = strlen(base);
+  if (blen == 1 && base[0] == '/') blen = 0;  // the root: "/a.lua", not "//a.lua"
   size_t need = blen + 1 + len + 4 + 1;  // base '/' name ".lua" NUL
   if (need > out_size) return false;
   size_t start = 0;

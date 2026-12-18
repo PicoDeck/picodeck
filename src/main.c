@@ -3,6 +3,7 @@
 #include "hardware/structs/xip.h"
 #include "hardware/xip_cache.h"
 #include "hardware/watchdog.h"
+#include "hardware/vreg.h"
 #include "pico/bootrom.h"
 #include "pico/multicore.h"
 #include "pico/runtime_init.h"
@@ -13,6 +14,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 
+#include "console_gate.h"
 #include "dev_commands.h"
 #include "usb/usb_msc.h"
 
@@ -67,6 +69,7 @@ void runtime_init_per_core_install_stack_guard(void *stack_bottom) {
 // native app or the Lua VM. NULL when no app runtime is on the PSP. Used to
 // bound PSP overflow checks and to name the stack in the crash record.
 #include "os/app_stack.h"
+#include "os/gfx3d.h"  // gfx3d_par_post: core 1 draws half a scene
 #include "os/splash.h"
 #include "tusb.h"
 
@@ -263,6 +266,9 @@ static void __attribute__((used)) hardfault_c(uint32_t *frame, uint32_t exc_retu
     stack_overflow = true;
 
   // ── UART output (always works — polling-based, no IRQ required) ────────────
+  // A serial transfer may be running; the report matters more than its frame
+  // (and the host's checksum will catch the frame).
+  console_gate_force_open();
   printf("\n!!! HARDFAULT (core %lu) !!!\n", (unsigned long)core);
   if (app_name)
     printf("  App  = %s (uptime %lum %lus)\n",
@@ -515,7 +521,10 @@ void __attribute__((naked)) isr_hardfault(void) {
 #include "core1_stats.h"
 #include "hardware.h"
 #include "os/app_identity.h"
+#include "os/file_open.h"
+#include "os/native_loader.h"
 #include "os/appconfig.h"
+#include "os/card_files.h"
 #include "os/config.h"
 #include "os/core1_alloc.h"
 #include "os/crashlog.h"
@@ -613,6 +622,7 @@ static const picocalc_gamepad_t s_gamepad_impl = {
     .getButtonsPressed = kbd_get_pad_pressed,
     .getButtonsReleased = kbd_get_pad_released,
     .getLabel = gamepad_get_label,
+    .getAxis = kbd_get_pad_axis,
 };
 
 static int display_get_width_fn(void) { return FB_WIDTH; }
@@ -681,6 +691,12 @@ static void sys_reboot(void) {
 static bool sys_isUSBPowered(void) {
   return gpio_get(USB_VBUS_PIN);
 }
+static uint32_t sys_getClockKhz(void) {
+  return clock_get_hz(clk_sys) / 1000u;
+}
+static void sys_resetIdleTimer(void) {
+  idle_dim_note_activity();
+}
 static void sys_log(const char *fmt, ...) {
   va_list ap;
   va_start(ap, fmt);
@@ -689,9 +705,10 @@ static void sys_log(const char *fmt, ...) {
   printf("\n");
 }
 
-// Native-app exit flag: set by the system menu "Exit App" action,
-// consumed by sys_shouldExit() which the app checks each frame.
-static volatile bool s_native_exit = false;
+// Native-app exit flag (g_native_exit, native_loader.c): set by the system menu
+// "Exit App" action and by an accepted openFile, consumed by sys_shouldExit()
+// which the app checks each frame; the runner clears it at every app's start and end.
+#define s_native_exit g_native_exit
 
 // Core 0 liveness heartbeat, stamped by sys_poll().  Core 1 keeps the
 // watchdog fed while this is fresh (< 60s), so apps doing long CPU-bound
@@ -714,7 +731,7 @@ static const char* s_pending_launch = NULL;
 
 // Native-app tick: poll keyboard, feed the watchdog, reap released
 // HTTP/TCP slots (no HTTP callbacks for native apps), and
-// check the Sym (Menu) key to show the system menu overlay.
+// check the system menu key to show the system menu overlay.
 static void sys_poll(void) {
   kbd_poll();
   core0_heartbeat();
@@ -777,6 +794,43 @@ static void sys_setAudioCallback(void (*cb)(void)) {
   g_native_audio_callback = cb;
 }
 
+// API 12. The values the SDK header gives the app are file_open_status_t's.
+_Static_assert(FILE_OPEN_BAD_PATH == -1, "PCOPEN_ERR_BAD_PATH");
+_Static_assert(FILE_OPEN_DENIED == -2, "PCOPEN_ERR_DENIED");
+_Static_assert(FILE_OPEN_NOT_FOUND == -3, "PCOPEN_ERR_NOT_FOUND");
+_Static_assert(FILE_OPEN_NOT_A_FILE == -4, "PCOPEN_ERR_NOT_A_FILE");
+_Static_assert(FILE_OPEN_NO_APP == -5, "PCOPEN_ERR_NO_APP");
+_Static_assert(FILE_OPEN_CANCELLED == -6, "PCOPEN_ERR_CANCELLED");
+_Static_assert(FILE_OPEN_APP_FOLDER == -7, "PCOPEN_ERR_APP_FOLDER");
+_Static_assert(FILE_OPEN_ID_CLASH == -8, "PCOPEN_ERR_ID_CLASH");
+_Static_assert(FILE_OPEN_NO_MEMORY == -9, "PCOPEN_ERR_NO_MEMORY");
+_Static_assert(FILE_OPEN_SCRIPT_NEEDS_ROOT == -10, "PCOPEN_ERR_SCRIPT_NEEDS_ROOT");
+_Static_assert(FILE_OPEN_ASK == 1u, "PCOPEN_ASK");
+
+// sys->openFile: file_open_request on the app's own stack; accepted means the
+// app must return, so the exit flag is set (the next shouldExit() is true).
+static int sys_openFile(const char *path, uint32_t flags) {
+  char why[96];
+  if (!path)
+    return FILE_OPEN_BAD_PATH;
+  int st = (int)file_open_request(path, flags, why, sizeof(why));
+  if (st == FILE_OPEN_OK)
+    s_native_exit = true;
+  return st;
+}
+
+// The identity is C's: nothing the app writes changes these. The pointer is
+// into it, valid until picodeck_main returns (app_identity_end).
+static const char *sys_openedFile(void) {
+  const app_identity_t *me = app_identity_current();
+  return me && me->opened_file[0] ? me->opened_file : NULL;
+}
+
+static bool sys_wasReturned(void) {
+  const app_identity_t *me = app_identity_current();
+  return me && me->returned;
+}
+
 static picocalc_sys_t s_sys_impl = {
     .getTimeMs = sys_getTimeMs,
     .getTimeUs = sys_getTimeUs,
@@ -789,6 +843,12 @@ static picocalc_sys_t s_sys_impl = {
     .poll = sys_poll,
     .shouldExit = sys_shouldExit,
     .setAudioCallback = sys_setAudioCallback,
+    .getFirmwareId = firmware_id,
+    .getClockKhz = sys_getClockKhz,
+    .resetIdleTimer = sys_resetIdleTimer,
+    .openFile = sys_openFile,
+    .openedFile = sys_openedFile,
+    .wasReturned = sys_wasReturned,
 };
 
 static picocalc_wifi_t s_wifi_impl = {
@@ -1015,13 +1075,17 @@ static pchttp_t http_newConn_w(const char *server, uint16_t port, bool use_ssl) 
     return (pchttp_t)c;
 }
 
+// get() and post() return nothing and apps poll isComplete(), so a request that
+// could not start has to finish, or the app's loop never would.
 static void http_get_w(pchttp_t c, const char *path, const char *extra_hdrs) {
-    http_get((http_conn_t *)c, path, extra_hdrs);
+    if (!http_get((http_conn_t *)c, path, extra_hdrs))
+        http_fail_unstarted((http_conn_t *)c);
 }
 
 static void http_post_w(pchttp_t c, const char *path, const char *extra_hdrs,
                         const char *body, uint32_t body_len) {
-    http_post((http_conn_t *)c, path, extra_hdrs, body, (size_t)body_len);
+    if (!http_post((http_conn_t *)c, path, extra_hdrs, body, (size_t)body_len))
+        http_fail_unstarted((http_conn_t *)c);
 }
 
 static int http_read_w(pchttp_t c, uint8_t *buf, uint32_t len) {
@@ -1062,11 +1126,11 @@ static void http_setByteRange_w(pchttp_t c, int from, int to) {
 }
 
 static void http_setConnectTimeout_w(pchttp_t c, int seconds) {
-    ((http_conn_t *)c)->connect_timeout_ms = (uint32_t)(seconds * 1000);
+    ((http_conn_t *)c)->connect_timeout_ms = seconds > 0 ? (uint32_t)seconds * 1000u : 0;
 }
 
 static void http_setReadTimeout_w(pchttp_t c, int seconds) {
-    ((http_conn_t *)c)->read_timeout_ms = (uint32_t)(seconds * 1000);
+    ((http_conn_t *)c)->read_timeout_ms = seconds > 0 ? (uint32_t)seconds * 1000u : 0;
 }
 
 static bool http_setReadBufferSize_w(pchttp_t c, int bytes) {
@@ -1141,13 +1205,8 @@ static void sp_playerSetVolume(pcsound_player_t p, uint8_t vol) {
     sound_player_set_volume((sound_player_t *)p, vol);
 }
 
-// sound.h has no sound_player_set_loop; repeat_count=0 with playerPlay means
-// the player won't loop — callers should use repeat_count to control looping.
-// We store loop intent as repeat_count=255 (max repeats) when loop=true,
-// and stop the player when loop=false.
 static void sp_playerSetLoop(pcsound_player_t p, bool loop) {
-    sound_player_t *sp = (sound_player_t *)p;
-    sp->repeat_count = loop ? 255 : 0;
+    sound_player_set_loop((sound_player_t *)p, loop);
 }
 
 static void sp_playerFree(pcsound_player_t p) {
@@ -1619,8 +1678,9 @@ _Atomic bool g_core1_paused = false; // acknowledgment flag for Core 1 pause han
 // to Core 1.  Set by the app at startup, cleared on exit.
 _Atomic(void (*)(void)) g_native_audio_callback = NULL;
 
-static repeating_timer_t s_core1_timer;
 static volatile bool s_core1_tick_pending = false;
+// Set with the doorbell: Core 0 posted work, so the next tick is a full one.
+static volatile bool s_core1_doorbell = false;
 
 // core1_stats.h. Core 1 writes these (Core 0 only asks for a reset, which
 // Core 1 carries out at its next tick); Core 0 reads them unlocked.
@@ -1628,12 +1688,43 @@ static volatile uint32_t s_tick_count, s_tick_over, s_tick_missed, s_tick_max_us
 static volatile uint64_t s_tick_window_t0_us;
 static volatile bool s_tick_reset_req;
 
-static bool core1_timer_callback(repeating_timer_t *rt) {
-  (void)rt;
+// The 1 ms tick: TIMER0 alarm 2 and this handler, both Core 1's alone, not an
+// alarm pool. The pool's interrupt walked ~1 KB of flash a millisecond (its
+// handler, its heap, the alarm re-arm, the repeating timer's callback) with
+// nothing to show for it, and every line it fetched evicted one of Core 0's.
+#define CORE1_TICK_ALARM 2u
+#define CORE1_TICK_US 1000u
+static uint32_t s_core1_tick_target;
+
+static void __not_in_flash_func(core1_tick_isr)(void) {
+  timer0_hw->intr = 1u << CORE1_TICK_ALARM;
   if (s_core1_tick_pending)
     s_tick_missed++;  // the previous tick has not started: this one merges into it
   s_core1_tick_pending = true;
-  return true;
+  // Fixed rate. The alarm fires when the counter EQUALS the target, so one
+  // armed after its target has gone by would not fire for 71 minutes: the
+  // counter is read after the write, and a target that has passed by then is
+  // skipped (as a missed tick) for the next. A late alarm that did fire as
+  // well only makes one tick early.
+  uint32_t target = s_core1_tick_target;
+  for (;;) {
+    target += CORE1_TICK_US;
+    timer0_hw->alarm[CORE1_TICK_ALARM] = target;
+    if ((int32_t)(timer0_hw->timerawl - target) < 0)
+      break;
+    s_tick_missed++;
+  }
+  s_core1_tick_target = target;
+}
+
+static void core1_tick_start(void) {
+  hardware_alarm_claim(CORE1_TICK_ALARM);
+  unsigned irq = timer_hardware_alarm_get_irq_num(timer0_hw, CORE1_TICK_ALARM);
+  irq_set_exclusive_handler(irq, core1_tick_isr);
+  hw_set_bits(&timer0_hw->inte, 1u << CORE1_TICK_ALARM);
+  irq_set_enabled(irq, true);
+  s_core1_tick_target = timer0_hw->timerawl + CORE1_TICK_US;
+  timer0_hw->alarm[CORE1_TICK_ALARM] = s_core1_tick_target;
 }
 
 void core1_get_tick_stats(core1_tick_stats_t *out) {
@@ -1653,6 +1744,7 @@ void core1_reset_tick_stats(void) {
 // instead of waiting for the next 1 ms tick.
 static void core1_doorbell_isr(void) {
   multicore_doorbell_clear_current_core(WIFI_IPC_DOORBELL);
+  s_core1_doorbell = true;
   s_core1_tick_pending = true;
 }
 
@@ -1667,12 +1759,284 @@ static inline void core1_relay_watchdog(void) {
     watchdog_update();
 }
 
+// app_stack_run_os() adapter: the App Store, System Update and /system/lib from
+// the image to the card (card_files.h). FatFS and sd_atomic_write's paths go
+// deeper than the 4 KB MSP should carry at boot.
+static void boot_card_files(void *arg) {
+  (void)card_files_sync(&g_card_bundle, (card_files_result_t *)arg);
+}
+
 // app_stack_run_os() adapter: Core 0 RNG seed + CA bundle parse at boot.
 static void boot_crypto_init(void *arg) {
   (void)arg;
   (void)rng_init_this_core();
   // Same stack, same reason: parse the TLS root bundle once (wifi.h).
   (void)wifi_tls_init();
+}
+
+// One full tick, every poller in turn. In flash: when one has work its cost
+// dwarfs the walk, and when none has, core1_tick_idle() keeps Core 1 out of here.
+static void __noinline core1_full_tick(void) {
+  if (s_tick_reset_req) {
+    s_tick_count = s_tick_over = s_tick_missed = s_tick_max_us = 0;
+    s_tick_window_t0_us = time_us_64();
+    s_tick_reset_req = false;
+  }
+  uint32_t tick_t0 = time_us_32();
+
+  core1_relay_watchdog();
+
+  wifi_poll();
+  http_fire_c_pending();
+
+  audio_stream_poll();
+  mp3_player_update();
+  fileplayer_update();
+  sound_pump_callbacks();
+  mod_player_update();
+  void (*audio_cb)(void) = atomic_load(&g_native_audio_callback);
+  if (audio_cb)
+    audio_cb();
+
+  image_preload_update();
+  video_prefetch_update();
+  dev_commands_core1_poll();
+
+  // DIAG: code-corruption watcher — scan the native app's read-only
+  // image against the load-time snapshot in rotating 32KB chunks (both
+  // via the uncached PSRAM alias: no XIP-cache pollution).  On a hit,
+  // report onset time, offsets, and old/new/cached-view bytes — the
+  // data pattern fingerprints whoever tramples app code — then repair
+  // the damage so the run continues and repeat events get logged.
+  if (atomic_load(&g_code_watch_active)) {
+    static uint32_t s_watch_pos = 0;
+    static uint32_t s_watch_passes = 0;
+    static int s_watch_reports = 0;
+    const uint8_t *snap = g_code_watch_snap;
+    const uint8_t *live = g_code_watch_live;
+    uint32_t size = g_code_watch_size;
+    if (snap && live && size) {
+      uint32_t chunk = 32u * 1024;
+      if (s_watch_pos >= size) {
+        s_watch_pos = 0;
+        if ((++s_watch_passes % 64) == 0)
+          printf("[CODEWATCH] clean pass #%lu\n",
+                 (unsigned long)s_watch_passes);
+      }
+      uint32_t n = size - s_watch_pos;
+      if (n > chunk) n = chunk;
+      const uint8_t *s = snap + s_watch_pos;
+      const uint8_t *l = live + s_watch_pos;
+      if (memcmp(s, l, n) != 0 && s_watch_reports < 40) {
+        uint32_t first = 0, last = 0, count = 0;
+        for (uint32_t i = 0; i < n; i++) {
+          if (s[i] != l[i]) {
+            if (!count) first = i;
+            last = i;
+            count++;
+          }
+        }
+        // Re-read the differing span: uncached PSRAM reads have been
+        // seen to glitch transiently, and a transient misread is itself
+        // a finding (report, but don't "repair" good memory with it).
+        if (memcmp(s + first, l + first, last - first + 1) == 0) {
+          printf("[CODEWATCH] TRANSIENT misread t=%lums off=0x%05lx n=%lu\n",
+                 (unsigned long)(time_us_64() / 1000),
+                 (unsigned long)(s_watch_pos + first),
+                 (unsigned long)count);
+        } else {
+          uint32_t off = s_watch_pos + first;
+          printf("[CODEWATCH] CORRUPT t=%lums off=0x%05lx..0x%05lx n=%lu\n",
+                 (unsigned long)(time_us_64() / 1000),
+                 (unsigned long)off,
+                 (unsigned long)(s_watch_pos + last),
+                 (unsigned long)count);
+          uint32_t d = first & ~15u;
+          printf("[CODEWATCH] was:");
+          for (int i = 0; i < 16; i++) printf(" %02x", s[d + i]);
+          printf("\n[CODEWATCH] psram:");
+          for (int i = 0; i < 16; i++) printf(" %02x", l[d + i]);
+          // Cached view of the same bytes — if it differs from the psram
+          // view, the corruption lives in the XIP cache, not PSRAM.
+          const uint8_t *lc = l + d - 0x04000000u; // uncached -> cached
+          printf("\n[CODEWATCH] cache:");
+          for (int i = 0; i < 16; i++) printf(" %02x", lc[i]);
+          printf("\n");
+          // Repair: restore PSRAM from the snapshot, then invalidate the
+          // XIP range so the CPU refetches the clean bytes.
+          memcpy((void *)(uintptr_t)(l + first), s + first,
+                 last - first + 1);
+          uintptr_t inv_start =
+              ((uintptr_t)(l + first) - 0x04000000u - XIP_BASE) & ~7u;
+          uintptr_t inv_end =
+              (((uintptr_t)(l + last) - 0x04000000u - XIP_BASE) + 8u) & ~7u;
+          __asm volatile ("dsb sy");
+          xip_cache_invalidate_range(inv_start, inv_end - inv_start);
+          __asm volatile ("isb sy");
+        }
+        s_watch_reports++;
+      }
+      s_watch_pos += n;
+    }
+  }
+
+  // PHASE-0 AUDIO DIAGNOSTICS: log stream stats every ~2s when something
+  // is driving the audio callback.  Helps classify Doom-audio symptoms —
+  // zero ISR ⇒ DMA never started; spiking underruns ⇒ Core 1 starvation;
+  // steady ISR + zero underruns ⇒ producer issue in the app itself.
+  if (audio_cb) {
+    static uint64_t s_last_audio_debug_us = 0;
+    uint64_t now = time_us_64();
+    if (now - s_last_audio_debug_us >= 2000000) {
+      s_last_audio_debug_us = now;
+      uint32_t isr_cnt = 0, underruns = 0, ring_used = 0;
+      audio_stream_debug(&isr_cnt, &underruns, &ring_used);
+      printf("[AUDIO] ISR=%lu underruns=%lu ring_used=%lu\n",
+             (unsigned long)isr_cnt, (unsigned long)underruns,
+             (unsigned long)ring_used);
+    }
+  }
+
+  uint32_t tick_us = time_us_32() - tick_t0;
+  s_tick_count++;
+  if (tick_us > 1000)
+    s_tick_over++;
+  if (tick_us > s_tick_max_us)
+    s_tick_max_us = tick_us;
+}
+
+// Nothing for the pollers this tick? Reads only SRAM, from SRAM: with no audio
+// and no network (most games) the full tick did nothing a thousand times a
+// second but walk flash through the XIP cache Core 0 depends on. Each module
+// answers for its own state (*_core1_idle), and only ever says idle when its
+// poller would do nothing. Anything not asked here (the watchdog relay, HTTP/TCP
+// timeouts of a slot with the link down, the RNG pool, a sound callback left
+// pending as the output stopped) waits for the next full tick, at most
+// CORE1_FULL_TICK_EVERY ms away.
+#define CORE1_FULL_TICK_EVERY 16u
+
+static bool __no_inline_not_in_flash_func(core1_tick_idle)(void) {
+  return !s_core1_doorbell && !s_tick_reset_req &&
+         atomic_load_explicit(&g_native_audio_callback, memory_order_relaxed) == NULL &&
+         !atomic_load_explicit(&g_code_watch_active, memory_order_relaxed) &&
+         audio_core1_idle() && mp3_player_core1_idle() &&
+         fileplayer_core1_idle() && mod_player_core1_idle() &&
+         video_prefetch_core1_idle() && wifi_core1_idle() &&
+         dev_commands_core1_idle();
+}
+
+static void core1_pause_wait(void) {
+  atomic_store(&g_core1_paused, true);
+  __dmb(); // ensure paused flag visible to Core 0 before we spin
+  while (atomic_load(&g_core1_pause)) {
+    core1_relay_watchdog();
+    sleep_ms(1);
+  }
+  atomic_store(&g_core1_paused, false);
+  __dmb(); // ensure resumed state visible to Core 0
+}
+
+// gfx3d_end's second core (gfx3d.h's gfx3d_par_post): the rows of a scene core 0 hands over, one
+// job at a time. Core 1 takes it at the top of its loop, so it waits at most for the tick in
+// hand; core 0, at gfx3d_par_join, takes it back if core 1 has not (busy, or paused). Whoever
+// takes it moves POSTED to TAKEN with an exclusive store, so it runs once. No tick runs while
+// core 1 draws (a 320 x 160 half of Meander's heaviest scene is about 40 ms): the audio ring
+// holds 4096 frames, 93 ms at 44.1 kHz, which is what the pollers would have topped up.
+enum { PAR_IDLE, PAR_POSTED, PAR_TAKEN, PAR_DONE };
+static _Atomic uint32_t s_par_state = PAR_IDLE;
+static void (*s_par_fn)(void *);
+static void *s_par_arg;
+// For the `par` dev command: jobs core 1 ran and core 0 took back, the microseconds from a post
+// to core 1 taking it, and core 0's wait in gfx3d_par_join for core 1 to finish.
+static uint32_t s_par_posted_at;
+static volatile uint32_t s_par_ran1, s_par_took0, s_par_start_us, s_par_wait_us;
+
+void gfx3d_par_get_stats(uint32_t out[4]) {
+  out[0] = s_par_ran1;
+  out[1] = s_par_took0;
+  out[2] = s_par_start_us;
+  out[3] = s_par_wait_us;
+}
+
+static bool par_take(void) {
+  uint32_t want = PAR_POSTED;
+  return atomic_compare_exchange_strong(&s_par_state, &want, PAR_TAKEN);
+}
+
+bool gfx3d_par_post(void (*fn)(void *), void *arg) {
+  if (atomic_load(&g_core1_pause) || atomic_load(&g_core1_paused))
+    return false;
+  s_par_fn = fn;
+  s_par_arg = arg;
+  s_par_posted_at = time_us_32();
+  atomic_store(&s_par_state, PAR_POSTED);  // after fn and arg (seq_cst)
+  multicore_doorbell_set_other_core(WIFI_IPC_DOORBELL);  // out of its WFI now
+  return true;
+}
+
+bool gfx3d_par_join(void) {
+  if (par_take()) {
+    s_par_took0++;
+    s_par_fn(s_par_arg);
+    atomic_store(&s_par_state, PAR_IDLE);
+    return false;
+  }
+  const uint32_t t0 = time_us_32();
+  while (atomic_load(&s_par_state) != PAR_DONE)
+    __wfe();  // core 1 SEVs when done; a SEV before the WFE is latched
+  s_par_wait_us += time_us_32() - t0;
+  s_par_ran1++;
+  atomic_store(&s_par_state, PAR_IDLE);
+  return true;
+}
+
+bool gfx3d_par_done(void) { return atomic_load(&s_par_state) == PAR_DONE; }
+
+uint32_t gfx3d_par_now(void) { return time_us_32(); }
+
+// XIP_CTRL's cache counters (free-running; gfx3d_end reads them before and after).
+void gfx3d_par_cache(uint32_t *acc, uint32_t *hit) {
+  *acc = xip_ctrl_hw->ctr_acc;
+  *hit = xip_ctrl_hw->ctr_hit;
+}
+
+static inline void core1_par_run(void) {
+  if (atomic_load(&s_par_state) == PAR_POSTED && par_take()) {
+    s_par_start_us += time_us_32() - s_par_posted_at;
+    s_par_fn(s_par_arg);
+    atomic_store(&s_par_state, PAR_DONE);
+    __sev();
+  }
+}
+
+static void __no_inline_not_in_flash_func(core1_loop)(void) {
+  uint32_t quiet = 0;
+  for (;;) {
+    if (atomic_load(&g_core1_pause)) {
+      core1_pause_wait();
+      continue;
+    }
+    core1_par_run();
+    if (s_core1_tick_pending) {
+      s_core1_tick_pending = false;
+      if (++quiet < CORE1_FULL_TICK_EVERY && core1_tick_idle()) {
+        s_tick_count++;
+      } else {
+        quiet = 0;
+        s_core1_doorbell = false;
+        core1_full_tick();
+      }
+    }
+    // Interrupts masked across the check: a tick that came due during the one
+    // just run (any tick over 1 ms), or between the check and the WFI, would
+    // otherwise sleep until the next timer interrupt and be counted as missed.
+    // WFI still wakes on a pending interrupt with PRIMASK set.
+    uint32_t save = save_and_disable_interrupts();
+    if (!s_core1_tick_pending && !atomic_load(&g_core1_pause) &&
+        atomic_load(&s_par_state) != PAR_POSTED)
+      __wfi();
+    restore_interrupts(save);
+  }
 }
 
 static void core1_entry(void) {
@@ -1690,8 +2054,6 @@ static void core1_entry(void) {
   // mg_mgr_poll (see rng.h).  On failure TLS is refused, not weakened.
   (void)rng_init_this_core();
 
-  audio_core1_init();
-
   // Register doorbell ISR for instant IPC wake-up from Core 0
   uint doorbell_irq = multicore_doorbell_irq_num(WIFI_IPC_DOORBELL);
   irq_set_exclusive_handler(doorbell_irq, core1_doorbell_isr);
@@ -1702,154 +2064,10 @@ static void core1_entry(void) {
   // tick, so a 5 ms tick leaves only 16% headroom, and under WiFi load the
   // real tick rate has been measured at ~260/s even at 1 ms nominal. MP3
   // staging (8 KB, ~46 ms) likewise relies on frequent refills between
-  // decode bursts. Negative period = fixed rate from the previous start.
-  alarm_pool_t *pool = audio_get_core1_alarm_pool();
-  alarm_pool_add_repeating_timer_ms(pool, -1, core1_timer_callback, NULL, &s_core1_timer);
+  // decode bursts.
+  core1_tick_start();
 
-  while (true) {
-    if (atomic_load(&g_core1_pause)) {
-      atomic_store(&g_core1_paused, true);
-      __dmb(); // ensure paused flag visible to Core 0 before we spin
-      while (atomic_load(&g_core1_pause)) {
-        core1_relay_watchdog();
-        sleep_ms(1);
-      }
-      atomic_store(&g_core1_paused, false);
-      __dmb(); // ensure resumed state visible to Core 0
-      continue;
-    }
-
-    if (s_core1_tick_pending) {
-      s_core1_tick_pending = false;
-      if (s_tick_reset_req) {
-        s_tick_count = s_tick_over = s_tick_missed = s_tick_max_us = 0;
-        s_tick_window_t0_us = time_us_64();
-        s_tick_reset_req = false;
-      }
-      uint32_t tick_t0 = time_us_32();
-
-      core1_relay_watchdog();
-
-      wifi_poll();
-      http_fire_c_pending();
-
-      audio_stream_poll();
-      mp3_player_update();
-      fileplayer_update();
-      sound_pump_callbacks();
-      mod_player_update();
-      void (*audio_cb)(void) = atomic_load(&g_native_audio_callback);
-      if (audio_cb)
-        audio_cb();
-
-      image_preload_update();
-      video_prefetch_update();
-
-      // DIAG: code-corruption watcher — scan the native app's read-only
-      // image against the load-time snapshot in rotating 32KB chunks (both
-      // via the uncached PSRAM alias: no XIP-cache pollution).  On a hit,
-      // report onset time, offsets, and old/new/cached-view bytes — the
-      // data pattern fingerprints whoever tramples app code — then repair
-      // the damage so the run continues and repeat events get logged.
-      if (atomic_load(&g_code_watch_active)) {
-        static uint32_t s_watch_pos = 0;
-        static uint32_t s_watch_passes = 0;
-        static int s_watch_reports = 0;
-        const uint8_t *snap = g_code_watch_snap;
-        const uint8_t *live = g_code_watch_live;
-        uint32_t size = g_code_watch_size;
-        if (snap && live && size) {
-          uint32_t chunk = 32u * 1024;
-          if (s_watch_pos >= size) {
-            s_watch_pos = 0;
-            if ((++s_watch_passes % 64) == 0)
-              printf("[CODEWATCH] clean pass #%lu\n",
-                     (unsigned long)s_watch_passes);
-          }
-          uint32_t n = size - s_watch_pos;
-          if (n > chunk) n = chunk;
-          const uint8_t *s = snap + s_watch_pos;
-          const uint8_t *l = live + s_watch_pos;
-          if (memcmp(s, l, n) != 0 && s_watch_reports < 40) {
-            uint32_t first = 0, last = 0, count = 0;
-            for (uint32_t i = 0; i < n; i++) {
-              if (s[i] != l[i]) {
-                if (!count) first = i;
-                last = i;
-                count++;
-              }
-            }
-            // Re-read the differing span: uncached PSRAM reads have been
-            // seen to glitch transiently, and a transient misread is itself
-            // a finding (report, but don't "repair" good memory with it).
-            if (memcmp(s + first, l + first, last - first + 1) == 0) {
-              printf("[CODEWATCH] TRANSIENT misread t=%lums off=0x%05lx n=%lu\n",
-                     (unsigned long)(time_us_64() / 1000),
-                     (unsigned long)(s_watch_pos + first),
-                     (unsigned long)count);
-            } else {
-              uint32_t off = s_watch_pos + first;
-              printf("[CODEWATCH] CORRUPT t=%lums off=0x%05lx..0x%05lx n=%lu\n",
-                     (unsigned long)(time_us_64() / 1000),
-                     (unsigned long)off,
-                     (unsigned long)(s_watch_pos + last),
-                     (unsigned long)count);
-              uint32_t d = first & ~15u;
-              printf("[CODEWATCH] was:");
-              for (int i = 0; i < 16; i++) printf(" %02x", s[d + i]);
-              printf("\n[CODEWATCH] psram:");
-              for (int i = 0; i < 16; i++) printf(" %02x", l[d + i]);
-              // Cached view of the same bytes — if it differs from the psram
-              // view, the corruption lives in the XIP cache, not PSRAM.
-              const uint8_t *lc = l + d - 0x04000000u; // uncached -> cached
-              printf("\n[CODEWATCH] cache:");
-              for (int i = 0; i < 16; i++) printf(" %02x", lc[i]);
-              printf("\n");
-              // Repair: restore PSRAM from the snapshot, then invalidate the
-              // XIP range so the CPU refetches the clean bytes.
-              memcpy((void *)(uintptr_t)(l + first), s + first,
-                     last - first + 1);
-              uintptr_t inv_start =
-                  ((uintptr_t)(l + first) - 0x04000000u - XIP_BASE) & ~7u;
-              uintptr_t inv_end =
-                  (((uintptr_t)(l + last) - 0x04000000u - XIP_BASE) + 8u) & ~7u;
-              __asm volatile ("dsb sy");
-              xip_cache_invalidate_range(inv_start, inv_end - inv_start);
-              __asm volatile ("isb sy");
-            }
-            s_watch_reports++;
-          }
-          s_watch_pos += n;
-        }
-      }
-
-      // PHASE-0 AUDIO DIAGNOSTICS: log stream stats every ~2s when something
-      // is driving the audio callback.  Helps classify Doom-audio symptoms —
-      // zero ISR ⇒ DMA never started; spiking underruns ⇒ Core 1 starvation;
-      // steady ISR + zero underruns ⇒ producer issue in the app itself.
-      if (audio_cb) {
-        static uint64_t s_last_audio_debug_us = 0;
-        uint64_t now = time_us_64();
-        if (now - s_last_audio_debug_us >= 2000000) {
-          s_last_audio_debug_us = now;
-          uint32_t isr_cnt = 0, underruns = 0, ring_used = 0;
-          audio_stream_debug(&isr_cnt, &underruns, &ring_used);
-          printf("[AUDIO] ISR=%lu underruns=%lu ring_used=%lu\n",
-                 (unsigned long)isr_cnt, (unsigned long)underruns,
-                 (unsigned long)ring_used);
-        }
-      }
-
-      uint32_t tick_us = time_us_32() - tick_t0;
-      s_tick_count++;
-      if (tick_us > 1000)
-        s_tick_over++;
-      if (tick_us > s_tick_max_us)
-        s_tick_max_us = tick_us;
-    }
-
-    __wfi();
-  }
+  core1_loop();
 }
 
 // ── Main ─────────────────────────────────────────────────────────────────────
@@ -1991,6 +2209,68 @@ static void boot_keyboard(void) {
   sleep_ms(5000);
 }
 
+#ifdef PICO_RP2350
+// The opt-in 100 MHz PSRAM (drivers/qmi_psram.h), at boot, under the watchdog
+// the quad attempt armed: when armed, calibrate it at 200 MHz (the launcher's
+// clock), at 266 MHz (133 MHz PSRAM, an experiment) and at 300 MHz (the
+// fastest an app asks for) and turn it on. Here,
+// before anything is in PSRAM and before the second core starts, a delay that
+// fails reads only the test's own garbage. A boot after a failed one, or after
+// a crash, or one that finds the previous calibration never finished (it hung,
+// and the watchdog reset), disarms it instead: back to 75 MHz, until the
+// `qpsram fast on` dev command arms it again.
+static void psram_fast_boot(bool failed_before) {
+  if (!qmi_psram_fast_armed()) {
+    qmi_psram_fast_mark_trying(false);
+    return;
+  }
+  if (failed_before || qmi_psram_fast_was_trying() || !qmi_psram_is_quad()) {
+    printf("[QMI_PSRAM] fast mode disarmed: %s\n",
+           failed_before ? "the previous boot failed or crashed"
+           : qmi_psram_is_quad() ? "the previous calibration did not finish"
+                                 : "no quad mode");
+    qmi_psram_fast_arm(false);
+    qmi_psram_fast_mark_trying(false);
+    return;
+  }
+  qmi_psram_fast_mark_trying(true);
+  watchdog_update();
+  qmi_psram_fast_calibrate();  // at 200 MHz
+  // 266 and 300 MHz as launcher_apply_clock goes there: the voltage first,
+  // the PSRAM timing safe at both clocks across each switch, then exact for
+  // the new one. 266 MHz is the 133 MHz experiment (qmi_psram.h).
+  vreg_set_voltage(VREG_VOLTAGE_1_20);
+  sleep_ms(2);
+  static const uint32_t k_cal_khz[] = {266000, 300000};
+  uint32_t at_khz = 200000;
+  for (size_t i = 0; i < sizeof k_cal_khz / sizeof k_cal_khz[0]; i++) {
+    qmi_psram_prescale_timing(at_khz * 1000u, k_cal_khz[i] * 1000u);
+    if (!set_sys_clock_khz(k_cal_khz[i], false)) {
+      qmi_psram_update_timing();  // still at_khz: its own timing again
+      continue;
+    }
+    at_khz = k_cal_khz[i];
+    qmi_psram_update_timing();
+    watchdog_update();
+    qmi_psram_fast_calibrate();
+  }
+  if (at_khz != 200000) {
+    qmi_psram_prescale_timing(at_khz * 1000u, 200000000u);
+    set_sys_clock_khz(200000, false);
+  }
+  qmi_psram_update_timing();
+  clock_configure(clk_peri, 0, CLOCKS_CLK_PERI_CTRL_AUXSRC_VALUE_CLKSRC_PLL_SYS, 200 * MHZ,
+                  200 * MHZ);  // as main set it: set_sys_clock_khz moved it to PLL_USB
+  vreg_set_voltage(VREG_VOLTAGE_DEFAULT);
+  sleep_ms(2);
+  qmi_psram_fast_enable(true);
+  qmi_psram_update_timing();  // 200 MHz's, if it calibrated
+  qmi_psram_fast_mark_trying(false);
+  watchdog_update();
+  printf("[QMI_PSRAM] fast mode %s\n", qmi_psram_fast_enabled() ? "on" : "unusable: off");
+}
+#endif
+
 int main(void) {
   // Paint the free part of the 4 KB main stack so the `stack` dev command
   // can report its high-water mark (the launcher and IRQs stay on the MSP).
@@ -2007,6 +2287,10 @@ int main(void) {
   // clears the scratch registers.
   uint32_t scratch0 = watchdog_hw->scratch[0];
   bool wdt_reset = watchdog_caused_reboot();
+  // A hang the running watchdog reset (watchdog_enable's mark still in
+  // scratch[4]; watchdog_reboot clears it): disarms the fast PSRAM.
+  const bool hung_before = watchdog_enable_caused_reboot();
+  (void)hung_before;
   int boot_attempt = 0;
   bool skip_boot_watchdog = false;
 
@@ -2068,6 +2352,7 @@ int main(void) {
   *fpccr |= (1u << 31) | (1u << 30);
 
   stdio_init_all();
+  console_gate_init();
 
   // Bring up the QMI PSRAM in quad (QPI) mode before any PSRAM pointers are
   // accessed.  Falls back to the reset-default serial mode if the chip fails
@@ -2096,6 +2381,7 @@ int main(void) {
     qmi_psram_init(47);
     watchdog_update();
     watchdog_hw->scratch[4] = 0;
+    psram_fast_boot(boot_attempt > 0 || s_had_crash || hung_before);
   }
 #endif
 
@@ -2156,8 +2442,9 @@ int main(void) {
   g_api.video       = &s_video_impl;
   g_api.modplayer   = &s_modplayer_impl;
   g_api.zip         = &s_zip_impl;
-  g_api.version     = 9;  // 9 = gamepad; 8 = TLS verify: http->setInsecure, tcp->connectEx; 7 = video seek/OSD; 6 = fonts; 5 = zip handles
+  g_api.version     = 16; // 16 = gfx3d->imageAddIndexed, images of <= 256 colours held as indices; 15 = never released (a reverted experiment); 14 = gfx3d: 256 images (imageAdd); 13 = gfx3d->drawMeshAt; 12 = sys->openFile/openedFile/wasReturned; 11 = gfx3d, sys->getFirmwareId/getClockKhz/resetIdleTimer; 10 = gamepad->getAxis; 9 = gamepad; 8 = TLS verify: http->setInsecure, tcp->connectEx; 7 = video seek/OSD; 6 = fonts; 5 = zip handles
   g_api.gamepad     = &s_gamepad_impl;
+  g_api.gfx3d       = &g_gfx3d_api;
   // fs wired after SD card init
 
   gpio_init(USB_VBUS_PIN);
@@ -2325,6 +2612,20 @@ int main(void) {
 
   // Load persisted settings from /system/config.json
   config_load();
+  watchdog_update();
+
+  // The files the firmware owns on the card (issue #92): written before WiFi
+  // starts (the radio is off, so the SD bus can run at full speed) and before
+  // the launcher's app scan, so a fresh card lists the store on its first boot.
+  // A failure is logged and retried next boot; it never stops this one.
+  {
+    card_files_result_t cf;
+    if (!app_stack_run_os(boot_card_files, &cf))
+      printf("[CARD] no OS stack: card files not checked\n");
+    else if (cf.failed > 0)
+      crashlog_write("SYSTEM FILES", NULL, "boot: writing the firmware's card files",
+                     cf.error);
+  }
   watchdog_update();
 
   // Idle screen dimming (burn-in protection). Config "dim_timeout_s"

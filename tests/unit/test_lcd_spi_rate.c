@@ -15,6 +15,7 @@ static void test_validated_clocks(void) {
       {150, 2, 1, 75000000},
       {200, 2, 1, 100000000},
       {250, 3, 1, 83333333},  // was 2 cycles / 2: 62.5 MHz
+      {266, 3, 1, 88666666},
       {300, 3, 1, 100000000}, // was 2 cycles / 2: 75 MHz
   };
   for (size_t i = 0; i < sizeof k_want / sizeof k_want[0]; i++) {

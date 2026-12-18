@@ -1,7 +1,8 @@
 #pragma once
+#include <stdbool.h>
 #include "app_runner.h"
 
-// Native (C / TinyGo PIE ELF) app runner — handles APP_TYPE_NATIVE entries.
+// Native (PIE ELF) app runner — handles APP_TYPE_NATIVE entries.
 extern const AppRunner g_native_runner;
 
 // ── Per-launch resource tracking ─────────────────────────────────────────────
@@ -24,6 +25,8 @@ typedef enum {
   NATIVE_RES_TERMINAL,    // terminal->create
   NATIVE_RES_AES,         // crypto->aesNew
   NATIVE_RES_ECDH,        // crypto->ecdhX25519 / ecdhP256
+  NATIVE_RES_GFX3D,       // gfx3d->create (its textures and images are its own)
+  NATIVE_RES_GFX3D_MESH,  // gfx3d->meshNew
 } native_res_kind_t;
 
 // Free one object of `kind` with its driver's destroy function.
@@ -44,3 +47,10 @@ void native_file_drop(void *f);
 // Free everything the running app still holds (files included); logs a
 // summary naming the app.  Called by the loader after the app returns.
 void native_res_release_all(const char *app_name);
+
+// The firmware's native-app exit request (src/main.c: the system menu's Exit
+// App, a dev `exit`, an accepted sys->openFile; read and cleared by
+// sys->shouldExit()). The runner clears it before an app starts and after it
+// returns, so a request the app never read (it returned right after openFile)
+// is not seen by the next app.
+extern volatile bool g_native_exit;

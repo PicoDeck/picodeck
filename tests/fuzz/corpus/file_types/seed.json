@@ -1,0 +1,4 @@
+{
+"lua": {"default": "", "seen": ["builtin:run-script", "net.picodeck.editor"]},
+"mp3": {"default": "net.picodeck.mediaplayer", "seen": ["net.picodeck.mediaplayer"]}
+}

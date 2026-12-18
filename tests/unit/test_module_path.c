@@ -36,9 +36,21 @@ static void test_does_not_overflow(void) {
   CHECK_STR(out18, "/apps/game/ab.lua");
 }
 
+static void test_root_base(void) {
+  char out[64];
+  CHECK(module_path("a", 1, "/", out, sizeof out));
+  CHECK_STR(out, "/a.lua");
+  CHECK(module_path("a.b", 3, "/", out, sizeof out));
+  CHECK_STR(out, "/a/b.lua");
+  char tight[7];  // "/a.lua" + NUL
+  CHECK(module_path("a", 1, "/", tight, sizeof tight));
+  CHECK(!module_path("a", 1, "/", tight, 6));
+}
+
 int main(void) {
   test_valid_names();
   test_rejected_names();
   test_does_not_overflow();
+  test_root_base();
   return check_report("test_module_path");
 }

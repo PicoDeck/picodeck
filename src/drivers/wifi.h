@@ -41,6 +41,21 @@ void wifi_connect(const char *ssid, const char *password);
 // Disconnect from the current network.
 void wifi_disconnect(void);
 
+// The launcher's disconnect around an app's own clock (system_clock_khz without
+// "http"), and the way back. wifi_leave_for_clock() disconnects like
+// wifi_disconnect() if the connection is up or on its way, and remembers it: the
+// network and password in use (not necessarily the saved ones), and whether it
+// is the boot auto-connect still short of its time sync, which then carries on
+// to that sync and its disconnect. wifi_rejoin_after_clock() starts it again once
+// the app has exited and sysclk is back at 200 MHz: it only queues the join, so
+// the launcher does not wait for it. Nothing is rejoined if WiFi was not up (the
+// user's disconnect, the boot's own after its sync, FAILED, no credentials) or if
+// anyone called wifi_connect() or wifi_disconnect() since: the app, or the user
+// in the system menu, decided, and that stands. wifi_rejoin.h has the rules.
+// Core 0.
+void wifi_leave_for_clock(void);
+void wifi_rejoin_after_clock(void);
+
 // Current connection state (WIFI_STATUS_*).
 wifi_status_t wifi_get_status(void);
 
@@ -54,6 +69,7 @@ const char *wifi_get_ssid(void);
 // Drive the CYW43 lwip-poll state machine and update connection status.
 // Must be called regularly from Core 1. No-op when WiFi is not available.
 void wifi_poll(void);
+bool wifi_core1_idle(void);  // false while wifi_poll has requests or a link to poll (runs from RAM)
 
 // Set whether an app with HTTP requirement is running. When true, WiFi will
 // not automatically disconnect after SNTP time sync.
@@ -123,7 +139,7 @@ uint32_t wifi_bus_errors(void);
 
 typedef enum {
     CONN_REQ_HTTP_START,      // new TCP conn (or reuse keep-alive) + send request
-    CONN_REQ_HTTP_CLOSE,      // mark nc->is_closing = 1
+    CONN_REQ_HTTP_CLOSE,      // let the connection go (net_close.h)
     CONN_REQ_TCP_CONNECT,     // new generic TCP conn
     CONN_REQ_TCP_WRITE,       // send data over TCP
     CONN_REQ_TCP_CLOSE,       // close generic TCP
@@ -170,6 +186,17 @@ bool wifi_tls_verify_error(struct mg_connection *nc, char *out, size_t n);
 // NUL) to out and return true; "" and false when there is none or n < 65.
 // Core 1, once the handshake is done (MG_EV_TLS_HS).
 bool wifi_tls_peer_fingerprint(struct mg_connection *nc, char *out, size_t n);
+
+// The network stack's memory and work, for the `netstat` dev command. False if
+// Core 1 did not answer (no WiFi hardware). Core 0; waits up to 100 ms.
+typedef struct {
+  uint32_t pool_free;     // Core 1's Mongoose pool: free bytes in total,
+  uint32_t pool_largest;  // and the largest block
+  uint32_t conns;         // Mongoose connections, the DNS resolver's included
+  uint32_t closing;       // of which let go, still ending (net_close.h)
+  uint32_t resent;        // TCP segments resent since boot
+} wifi_netstat_t;
+bool wifi_netstat(wifi_netstat_t *out);
 
 // Doorbell number used for Core 0 → Core 1 IPC wake-up.
 // Claimed in wifi_init(); Core 1 registers the ISR in core1_entry().

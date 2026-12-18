@@ -13,10 +13,9 @@
 
 // ── Boot and Core 1 ─────────────────────────────────────────────────────────
 void audio_init(void);
-// Must be called from Core 1 before any audio playback: creates an alarm
-// pool whose timer ISRs fire on Core 1 (Core 1's tick timer uses it).
-void audio_core1_init(void);
-alarm_pool_t *audio_get_core1_alarm_pool(void);
+// Core 1's tick gate (core1_tick_idle in main.c): true when the output is off
+// and no start is pending. Runs from RAM, as do the other *_core1_idle.
+bool audio_core1_idle(void);
 // Core 1's tick: registers the output's refill ISR on Core 1 and starts a
 // pending output (so the ISR never lands on Core 0).
 void audio_stream_poll(void);
@@ -63,6 +62,11 @@ void audio_push_samples(const int16_t *samples, int count);  // count = frames
 // 0 while the stream is stopped (pushes are dropped then), so a producer
 // that paces on it waits until its stream is started again.
 uint32_t audio_ring_free(void);
+// The same, for Core 1's tick gate (fileplayer_core1_idle), from RAM: the ring's free frames
+// while the stream is on and not held, else AUDIO_STREAM_NO_ROOM (a stopped stream, or a held
+// one, which only the producer's update releases).
+#define AUDIO_STREAM_NO_ROOM 0xFFFFFFFFu
+uint32_t audio_stream_core1_room(void);
 void audio_stream_debug(uint32_t *isr_count, uint32_t *underruns, uint32_t *ring_used);
 // Starts a new window for the underrun count and audio_stream_get_stats.
 void audio_stream_reset_underruns(void);

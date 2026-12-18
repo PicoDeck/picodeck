@@ -53,6 +53,7 @@ UNCHANGED = [
     '"id": "com.id.doom"',
     '"author": "jeffory"',
     "https://github.com/raspberrypi/pico-sdk.git",
+    "Pico3D (Bernhard Strobl, RP2040 PicoSystem)",
 ]
 
 

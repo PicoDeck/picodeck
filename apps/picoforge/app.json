@@ -6,6 +6,5 @@
   "author": "PicoDeck",
   "requirements": ["root-filesystem", "audio"],
   "category": "tools",
-  "repo": "PicoDeck/picodeck",
-  "min_firmware": "1.0.0"
+  "min_firmware": "0.7.0"
 }

@@ -91,6 +91,26 @@ static void lua_show_launch_failure(const app_entry_t *app, const char *line1,
 // off this stack entirely.
 #define LUA_VM_STACK_SIZE (64u * 1024u)
 
+// Where the top of the stack sits in the XIP cache. The cache picks a line's set
+// from its address modulo 8 KB (src/hot_text.ld), and the stack's busiest lines
+// compete with the code hot_text.ld pins there. Moving the top alone, on the
+// device, in 256-byte steps: about half of all places cost a workload something
+// (Lua calling C up to 45%, a chargrid frame up to 40%), and all three of
+// test_lua_perf_hw's workloads ran at their best with the top from 0x354 to 0xF54.
+// So the stack goes in the middle of that, not wherever the launcher's allocations
+// left it. It depends on hot_text.ld's layout: check it again if that changes.
+#define LUA_STACK_TOP_WAY 8192u
+#define LUA_STACK_TOP_AT 0xA00u
+#define LUA_STACK_ALLOC (LUA_VM_STACK_SIZE + LUA_STACK_TOP_WAY)
+
+// The file an app runs: main.lua, or a script's own file (a script in the
+// root folder is "/top.lua", not "//top.lua").
+#define LUA_MAIN_PATH_MAX (sizeof(((app_entry_t *)0)->path) + sizeof(((app_entry_t *)0)->main_file) + 2)
+static void lua_main_path(const app_entry_t *app, char *out, size_t n) {
+  snprintf(out, n, "%s%s%s", app->path, strcmp(app->path, "/") == 0 ? "" : "/",
+           app->main_file[0] ? app->main_file : "main.lua");
+}
+
 typedef struct {
   const app_entry_t *app;
   char *lua_src;      // freed by the VM body once parsed
@@ -124,6 +144,11 @@ static int lua_bridge_register_cfn(lua_State *L) {
 static void lua_vm_body(void *arg) {
   lua_vm_ctx_t *ctx = (lua_vm_ctx_t *)arg;
   const app_entry_t *app = ctx->app;
+
+  // The app's data directory exists from its first instruction: a first
+  // fs.open("/data/<id>/x", "w") works without appPath or mkdir. One lookup from
+  // the second launch on; the first also writes the new directory.
+  sdcard_mkdir(app_identity_current()->data_dir);
 
   // ── Create Lua VM ─────────────────────────────────────────────────────────
   lua_State *L = lua_psram_newstate();
@@ -168,12 +193,31 @@ static void lua_vm_body(void *arg) {
   lua_setfield(L, -2, "audio");
   lua_setglobal(L, "APP_REQUIREMENTS");
 
+  // The file the app was opened with (nil for none) and whether it was
+  // launched back to.  Copies of the identity's, for convenience only.
+  {
+    const app_identity_t *me = app_identity_current();
+    if (me && me->opened_file[0])
+      lua_pushstring(L, me->opened_file);
+    else
+      lua_pushnil(L);
+    lua_setglobal(L, "APP_FILE");
+    lua_pushboolean(L, me && me->returned);
+    lua_setglobal(L, "APP_RETURNED");
+  }
+
   // ── Load and execute ──────────────────────────────────────────────────────
   display_clear(C_BG);
   display_flush();
 
-  // Text only: app bundles must not smuggle in unverified bytecode.
-  int load_err = luaL_loadbufferx(L, ctx->lua_src, ctx->lua_len, app->name, "t");
+  char main_path[LUA_MAIN_PATH_MAX];
+  lua_main_path(app, main_path, sizeof(main_path));
+
+  // Text only: app bundles must not smuggle in unverified bytecode. The chunk
+  // name is the file's, so errors read /apps/x/main.lua:3: as a module's do.
+  char chunk_name[sizeof(app->path) + sizeof(app->main_file) + 3];
+  snprintf(chunk_name, sizeof(chunk_name), "@%s", main_path);
+  int load_err = luaL_loadbufferx(L, ctx->lua_src, ctx->lua_len, chunk_name, "t");
   umm_free(ctx->lua_src);
 
   if (load_err != LUA_OK) {
@@ -230,7 +274,7 @@ static bool lua_run_app(const app_entry_t *app) {
          app->name, lua_psram_alloc_free_size());
 
   // ── VM stack (before anything else, so it sits below the VM's blocks) ────
-  uint8_t *stack = (uint8_t *)umm_malloc(LUA_VM_STACK_SIZE);
+  uint8_t *stack = (uint8_t *)umm_malloc(LUA_STACK_ALLOC);
   if (!stack) {
     lua_show_launch_failure(app, "Failed to start app:",
                             "no PSRAM block for the 64 KB Lua stack");
@@ -238,8 +282,9 @@ static bool lua_run_app(const app_entry_t *app) {
   }
 
   // ── Load main.lua from SD ─────────────────────────────────────────────────
-  char main_path[160];
-  snprintf(main_path, sizeof(main_path), "%s/main.lua", app->path);
+
+  char main_path[LUA_MAIN_PATH_MAX];
+  lua_main_path(app, main_path, sizeof(main_path));
 
   int lua_len = 0;
   char *lua_src = sdcard_read_file(main_path, &lua_len);
@@ -254,15 +299,20 @@ static bool lua_run_app(const app_entry_t *app) {
   printf("[LUA] Loaded %d bytes, PSRAM free: %zu\n",
          lua_len, lua_psram_alloc_free_size());
 
-  // A key held through the launch must not carry its down/unseen state into
-  // the app (the native loader does the same); lua_bridge_input_init only
-  // flushes the event queue.
-  kbd_clear_state();
+  // A key held through the launch, the launcher's Enter first of all, is not
+  // the app's: hidden until released (the native loader does the same).
+  // lua_bridge_input_init only flushes the event queue.
+  kbd_hide_held();
+
+  uint32_t stack_size =
+      LUA_STACK_ALLOC -
+      (uint32_t)(((uintptr_t)stack + LUA_STACK_ALLOC - LUA_STACK_TOP_AT) %
+                 LUA_STACK_TOP_WAY);
 
   lua_vm_ctx_t ctx = {app, lua_src, lua_len, false};
-  app_stack_run(stack, LUA_VM_STACK_SIZE, APP_STACK_LUA, lua_vm_body, &ctx);
+  app_stack_run(stack, stack_size, APP_STACK_LUA, lua_vm_body, &ctx);
 
-  uint32_t peak = app_stack_high_water(stack, LUA_VM_STACK_SIZE);
+  uint32_t peak = app_stack_high_water(stack, stack_size);
   if (peak)
     printf("[LUA] Stack high-water: %lu of %lu bytes\n", (unsigned long)peak,
            (unsigned long)LUA_VM_STACK_SIZE);

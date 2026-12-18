@@ -12,6 +12,7 @@
 
 #include "hardware/clocks.h"
 #include "hardware/gpio.h"
+#include "hardware/structs/powman.h"
 #include "hardware/structs/qmi.h"
 #include "hardware/structs/xip_ctrl.h"
 #include "hardware/sync.h"
@@ -34,6 +35,9 @@
 #define PSRAM_KGD             0x5D
 
 static bool s_quad_mode = false;
+// The RXDELAY the boot self-test passed and the clk_sys it passed at:
+// qmi_psram_rxdelay() scales it for every other clock.
+static uint32_t s_boot_rxdelay, s_boot_hz;
 static uint32_t s_reset_timing, s_reset_rfmt, s_reset_rcmd;
 static uint32_t s_reset_wfmt, s_reset_wcmd;
 
@@ -154,10 +158,16 @@ static size_t __no_inline_not_in_flash_func(read_psram_id)(void) {
 // with the Lua VM's stack living in this same PSRAM, so it must not touch
 // PSRAM or flash-resident data. qmi_psram_timing() has its only call site
 // here, so it inlines rather than leaving RAM (verified with objdump).
-static void __no_inline_not_in_flash_func(apply_timing)(uint32_t rxdelay,
-                                                         uint32_t lo_hz,
-                                                         uint32_t hi_hz) {
+// clkdiv 0 takes the divider from qmi_psram_timing (the 75 MHz cap); the
+// fast mode passes its own. quiet skips the log line (the calibration sweep).
+static void __no_inline_not_in_flash_func(apply_timing_div)(uint32_t rxdelay,
+                                                             uint32_t lo_hz,
+                                                             uint32_t hi_hz,
+                                                             uint32_t clkdiv,
+                                                             bool quiet) {
   qmi_psram_timing_t t = qmi_psram_timing(lo_hz, hi_hz);
+  if (clkdiv)
+    t.clkdiv = clkdiv;
 
   uint32_t intr_stash = save_and_disable_interrupts();
   qmi_hw->m[1].timing =
@@ -171,12 +181,18 @@ static void __no_inline_not_in_flash_func(apply_timing)(uint32_t rxdelay,
   __asm volatile("dsb sy" ::: "memory");
   restore_interrupts(intr_stash);
 
+  if (quiet)
+    return;
   printf("[QMI_PSRAM] timing: div=%lu (%lu kHz SCK) rxdelay=%lu maxSel=%lu "
          "minDesel=%lu at %lu/%lu kHz sysclk\n",
          (unsigned long)t.clkdiv, (unsigned long)(hi_hz / t.clkdiv / 1000),
          (unsigned long)rxdelay, (unsigned long)t.max_select,
          (unsigned long)t.min_deselect, (unsigned long)(lo_hz / 1000),
          (unsigned long)(hi_hz / 1000));
+}
+
+static void apply_timing(uint32_t rxdelay, uint32_t lo_hz, uint32_t hi_hz) {
+  apply_timing_div(rxdelay, lo_hz, hi_hz, 0, false);
 }
 
 static void __no_inline_not_in_flash_func(apply_quad_formats)(void) {
@@ -255,6 +271,8 @@ size_t qmi_psram_init(uint32_t cs_pin) {
     apply_timing(rxdelay, sys_hz, sys_hz);
     if (selftest()) {
       s_quad_mode = true;
+      s_boot_rxdelay = rxdelay;
+      s_boot_hz = sys_hz;
       printf("[QMI_PSRAM] quad mode OK: %u MB, rxdelay=%lu\n",
              (unsigned)(psram_size / (1024 * 1024)), (unsigned long)rxdelay);
       return psram_size;
@@ -280,22 +298,143 @@ size_t qmi_psram_init(uint32_t cs_pin) {
   return selftest() ? psram_size : 0;
 }
 
+// ── Opt-in 100 MHz (qmi_psram.h) ─────────────────────────────────────────
+
+static qmi_psram_fast_cal_t s_fast[QMI_PSRAM_FAST_CLOCKS];
+static int s_nfast;
+static bool s_fast_on;
+
+#define PSRAM_CACHED_BASE 0x11000000u
+#define FAST_TEST_OFF 0x00100000u  // 1 MB in: nothing is there at boot
+#define FAST_TEST_WORDS 2048u      // 8 KB, eight 1 KB pages
+
+static uint32_t fast_pattern(int p, uint32_t i) {
+  switch (p) {
+    case 0: return 0x00000000u;
+    case 1: return 0xFFFFFFFFu;
+    case 2: return 0xA5A5A5A5u ^ (i * 0x01010101u);
+    case 3: return (i + 1u) * 0x9E3779B9u;  // every bit toggling, by address
+    default: return ~((i + 1u) * 0x9E3779B9u);
+  }
+}
+
+// The longer self-test: each pattern written through the uncached alias, read
+// back through it (one word a transfer), then through the cache (8-byte lines,
+// sequential, so the QMI keeps the chip selected across lines). Stops at the
+// first wrong word.
+static bool selftest_long(void) {
+  volatile uint32_t *u = (volatile uint32_t *)(PSRAM_UNCACHED_BASE + FAST_TEST_OFF);
+  const volatile uint32_t *c =
+      (const volatile uint32_t *)(PSRAM_CACHED_BASE + FAST_TEST_OFF);
+  for (int p = 0; p < 5; p++) {
+    for (uint32_t i = 0; i < FAST_TEST_WORDS; i++)
+      u[i] = fast_pattern(p, i);
+    __asm volatile("dsb sy" ::: "memory");
+    for (uint32_t i = 0; i < FAST_TEST_WORDS; i++)
+      if (u[i] != fast_pattern(p, i))
+        return false;
+    xip_cache_invalidate_range(PSRAM_CACHED_BASE + FAST_TEST_OFF - XIP_BASE,
+                               FAST_TEST_WORDS * 4u);
+    for (uint32_t i = 0; i < FAST_TEST_WORDS; i++)
+      if (c[i] != fast_pattern(p, i))
+        return false;
+  }
+  // No line of the test region stays in the cache for anything to find later.
+  xip_cache_invalidate_range(PSRAM_CACHED_BASE + FAST_TEST_OFF - XIP_BASE,
+                             FAST_TEST_WORDS * 4u);
+  return true;
+}
+
+bool qmi_psram_fast_calibrate(void) {
+  if (!s_quad_mode || s_nfast >= QMI_PSRAM_FAST_CLOCKS)
+    return false;
+  const uint32_t sys_hz = clock_get_hz(clk_sys);
+  const uint32_t clkdiv = qmi_psram_fast_clkdiv(sys_hz);
+  uint32_t mask = 0;
+  for (uint32_t rx = 0; rx <= 7; rx++) {
+    apply_timing_div(rx, sys_hz, sys_hz, clkdiv, true);
+    const uint32_t save = save_and_disable_interrupts();
+    const bool ok = selftest_long();
+    restore_interrupts(save);
+    if (ok)
+      mask |= 1u << rx;
+  }
+  // Back to the timing in force before (the fast mode is not on yet).
+  s_fast_on = false;
+  qmi_psram_update_timing();
+  qmi_psram_fast_cal_t *const f = &s_fast[s_nfast++];
+  f->sys_hz = sys_hz;
+  f->clkdiv = clkdiv;
+  f->pass_mask = mask;
+  f->rxdelay = qmi_psram_pick_rxdelay(mask, QMI_PSRAM_FAST_MIN_RUN);
+  printf("[QMI_PSRAM] fast calibration at %lu MHz: div=%lu (%lu MHz SCK) "
+         "pass=0x%02lx -> %s%d\n",
+         (unsigned long)(sys_hz / 1000000u), (unsigned long)clkdiv,
+         (unsigned long)(sys_hz / clkdiv / 1000000u), (unsigned long)mask,
+         f->rxdelay < 0 ? "unusable " : "rxdelay=", f->rxdelay);
+  return f->rxdelay >= 0;
+}
+
+void qmi_psram_fast_enable(bool on) {
+  bool any = false;
+  for (int i = 0; i < s_nfast; i++)
+    any |= s_fast[i].rxdelay >= 0;
+  s_fast_on = on && any && s_quad_mode;
+}
+
+bool qmi_psram_fast_enabled(void) { return s_fast_on; }
+
+bool qmi_psram_fast_result(int i, qmi_psram_fast_cal_t *out) {
+  if (i < 0 || i >= s_nfast)
+    return false;
+  *out = s_fast[i];
+  return true;
+}
+
+// POWMAN's registers take a write only with its password in the top half; the
+// low half holds the flag either way.
+#define FAST_ARMED 0xFA57u
+#define FAST_TRYING 0x7E57u
+#define POWMAN_PW 0x5AFE0000u
+
+void qmi_psram_fast_arm(bool on) { powman_hw->scratch[7] = POWMAN_PW | (on ? FAST_ARMED : 0u); }
+bool qmi_psram_fast_armed(void) { return (powman_hw->scratch[7] & 0xFFFFu) == FAST_ARMED; }
+void qmi_psram_fast_mark_trying(bool on) {
+  powman_hw->scratch[6] = POWMAN_PW | (on ? FAST_TRYING : 0u);
+}
+bool qmi_psram_fast_was_trying(void) {
+  return (powman_hw->scratch[6] & 0xFFFFu) == FAST_TRYING;
+}
+
+void qmi_psram_current(uint32_t *clkdiv, uint32_t *rxdelay) {
+  const uint32_t t = qmi_hw->m[1].timing;
+  *clkdiv = (t & QMI_M1_TIMING_CLKDIV_BITS) >> QMI_M1_TIMING_CLKDIV_LSB;
+  *rxdelay = (t & QMI_M1_TIMING_RXDELAY_BITS) >> QMI_M1_TIMING_RXDELAY_LSB;
+}
+
 void qmi_psram_update_timing(void) {
   if (!s_quad_mode)
     return;
-  // Keep the RXDELAY that passed the boot self-test; timing scales the rest.
-  uint32_t rxdelay = (qmi_hw->m[1].timing & QMI_M1_TIMING_RXDELAY_BITS) >>
-                     QMI_M1_TIMING_RXDELAY_LSB;
   uint32_t sys_hz = clock_get_hz(clk_sys);
-  apply_timing(rxdelay, sys_hz, sys_hz);
+  // A clock the fast mode calibrated, when it is on: what passed there.
+  if (s_fast_on)
+    for (int i = 0; i < s_nfast; i++)
+      if (s_fast[i].sys_hz == sys_hz && s_fast[i].rxdelay >= 0) {
+        apply_timing_div((uint32_t)s_fast[i].rxdelay, sys_hz, sys_hz,
+                         s_fast[i].clkdiv, false);
+        return;
+      }
+  // The boot RXDELAY, kept at least as long in time (qmi_psram_rxdelay).
+  apply_timing(qmi_psram_rxdelay(s_boot_rxdelay, s_boot_hz, sys_hz), sys_hz,
+               sys_hz);
 }
 
 void qmi_psram_prescale_timing(uint32_t a_hz, uint32_t b_hz) {
   if (!s_quad_mode)
     return;
-  uint32_t rxdelay = (qmi_hw->m[1].timing & QMI_M1_TIMING_RXDELAY_BITS) >>
-                     QMI_M1_TIMING_RXDELAY_LSB;
-  apply_timing(rxdelay, a_hz < b_hz ? a_hz : b_hz, a_hz < b_hz ? b_hz : a_hz);
+  uint32_t lo = a_hz < b_hz ? a_hz : b_hz, hi = a_hz < b_hz ? b_hz : a_hz;
+  // The faster clock's RXDELAY: at the slower one it is a longer delay.
+  apply_timing(qmi_psram_rxdelay(s_boot_rxdelay, s_boot_hz, hi), lo, hi);
 }
 
 bool qmi_psram_is_quad(void) { return s_quad_mode; }
@@ -312,5 +451,21 @@ void qmi_psram_prescale_timing(uint32_t a_hz, uint32_t b_hz) {
   (void)b_hz;
 }
 bool qmi_psram_is_quad(void) { return false; }
+bool qmi_psram_fast_calibrate(void) { return false; }
+void qmi_psram_fast_enable(bool on) { (void)on; }
+bool qmi_psram_fast_enabled(void) { return false; }
+bool qmi_psram_fast_result(int i, qmi_psram_fast_cal_t *out) {
+  (void)i;
+  (void)out;
+  return false;
+}
+void qmi_psram_fast_arm(bool on) { (void)on; }
+bool qmi_psram_fast_armed(void) { return false; }
+void qmi_psram_fast_mark_trying(bool on) { (void)on; }
+bool qmi_psram_fast_was_trying(void) { return false; }
+void qmi_psram_current(uint32_t *clkdiv, uint32_t *rxdelay) {
+  *clkdiv = 0;
+  *rxdelay = 0;
+}
 
 #endif

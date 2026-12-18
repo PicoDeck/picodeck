@@ -26,6 +26,12 @@ jobs:
           # restore-keys, so a stale build_sim is never restored.
           key: ${{ runner.os }}-simulator-${{ hashFiles('simulator/**', 'src/**', 'CMakeLists.txt', 'cmake/**', 'Makefile', 'scripts/ci/install-sim-deps.sh') }}
 
+      - name: Cache the Lua tarball
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/picodeck/lua-5.4.7.tar.gz
+          key: lua-5.4.7-9fbf5e28
+
       - name: Build simulator
         # `make simulator` fetches and patches Lua (download-lua) itself.
         run: make simulator
@@ -54,6 +60,12 @@ jobs:
         with:
           path: ~/.cache/picodeck/ff15.zip
           key: fatfs-ff15-e0d76654
+
+      - name: Cache the Lua tarball
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/picodeck/lua-5.4.7.tar.gz
+          key: lua-5.4.7-9fbf5e28
 
       - name: Toolchain, Pico SDK and third-party sources
         run: scripts/ci/fetch-firmware-deps.sh

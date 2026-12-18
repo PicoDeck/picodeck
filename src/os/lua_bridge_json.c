@@ -1,7 +1,7 @@
 // picocalc.json — JSON encode/decode for Lua apps.
 //
 // Added because there was no JSON anywhere in the Lua SDK: every app that
-// needed structured persistence hand-rolled a serializer (apps/calculator,
+// needed structured persistence hand-rolled a serializer (the Calculator,
 // apps/picoforge, apps/ssh, ...), the launcher carries its own minimal parser,
 // and game.save's flat encoder silently turned nested tables into `null`.
 //
@@ -467,6 +467,19 @@ static bool dec_string(lua_State *L, json_dec_t *d) {
   if (d->pos >= d->len || d->s[d->pos] != '"')
     return dec_fail(d, "expected string");
   d->pos++;
+
+  // Nearly every key and value has no escape: one copy, into the string, not a
+  // character at a time into a buffer on the PSRAM stack and then the string.
+  // Anything else, an error included, takes the loop below from the start.
+  for (size_t i = d->pos; i < d->len; i++) {
+    unsigned char c = (unsigned char)d->s[i];
+    if (c == '"') {
+      lua_pushlstring(L, d->s + d->pos, i - d->pos);
+      d->pos = i + 1;
+      return true;
+    }
+    if (c == '\\' || c < 0x20) break;
+  }
 
   luaL_Buffer b;
   luaL_buffinit(L, &b);

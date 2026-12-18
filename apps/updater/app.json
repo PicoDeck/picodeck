@@ -4,5 +4,7 @@
     "description": "Check for and install firmware updates",
     "version": "1.0",
     "author": "PicoDeck",
-    "requirements": ["http", "root-filesystem", "system-update"]
+    "requirements": ["http", "root-filesystem", "system-update"],
+    "category": "system",
+    "min_firmware": "0.7.0"
 }

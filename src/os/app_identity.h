@@ -14,7 +14,9 @@
 
 #include <stdbool.h>
 
+#include "fs_path.h"
 #include "launcher_types.h"
+#include "open_session.h"
 
 // Upper bound on files one app can hold open.  FatFS itself allows 16
 // (FF_FS_LOCK, shared with the OS), so the list never refuses first.
@@ -26,6 +28,15 @@ typedef struct {
     void *handle;
 } app_res_t;
 
+// The handles are kept in fixed chunks that never move, oldest first: entries pack into the
+// oldest chunks and a chunk is freed as soon as it empties, so nothing of the list is left among
+// a burst of handles (a 3D level's thousands of meshes) once they are freed.
+#define APP_RES_CHUNK 128
+typedef struct app_res_chunk {
+    struct app_res_chunk *prev;          // the older chunk, NULL for the oldest
+    app_res_t e[APP_RES_CHUNK];
+} app_res_chunk_t;
+
 typedef struct {
     char id[80];             // app.json id, folded to lower case, validated
     char dir[128];           // "/apps/<dir>" (the bundle, read-only)
@@ -36,11 +47,39 @@ typedef struct {
     bool http;               // "http"
     bool audio;              // "audio"
     char requirements[128];  // every requirement name, space-separated
+    char opened_file[OPEN_PATH_MAX];  // canonical file the app was launched with, "" for none
+    char grant_dir[OPEN_PATH_MAX];    // its parent ("/" for a root file), "" for none
+    bool file_rw;            // opened_file is writable too (grant_file); else read only
+    bool returned;           // launched back to (APP_RETURNED)
+    bool dir_flat;           // app dir readable one level deep only (a Run script script)
     int n_open_files;                    // app_files_* (below)
     void *open_files[APP_FILES_MAX];     // sdcard_fopen handles
-    app_res_t *res;                      // app_res_* (below), umm_malloc'd
-    int n_res, cap_res;
+    app_res_chunk_t *res;                // app_res_* (below): the newest chunk, umm_malloc'd
+    int n_res, cap_res;                  // cap_res: APP_RES_CHUNK a chunk
 } app_identity_t;
+
+// Say what the NEXT app_identity_begin should record: the file the app is
+// launched with (canonical, from open_canon; NULL or "" for none), whether
+// the app may write it (file_rw) and whether it is a return.  The launcher
+// calls it just before a runner starts; begin() copies it and clears it, so a
+// launch that sets nothing gets nothing.  The app always reads the file and
+// its folder's direct children (grant_dir, the file being one of them); with
+// file_rw it also writes the file (grant_file).  The session passes the hop's
+// own bit (open_hop_t.file_rw: the asking app could write the file itself);
+// launch-file and the simulator's launch_app(file=) pass true.  Defence in
+// depth: the path is canonicalised again here and installed only if it comes
+// back unchanged (otherwise a log line, no file, no write bit), so only
+// canonical paths ever reach grant_dir / grant_file.  It is kept (with the
+// flags) in a PSRAM block allocated on first use (no SRAM); if that fails the
+// next launch gets no file (fails closed).
+void app_identity_set_next_launch(const char *opened_file, bool file_rw, bool returned);
+
+// The running app's access for fs_path_allowed_ex (all empty when none is
+// running).  Pointers are into the identity; valid until app_identity_end.
+void app_identity_access(fs_access_t *out);
+
+// May the running app read `path`?  (fs_path_allowed_ex with its access.)
+bool app_identity_may_read(const char *path);
 
 // Install *app as the running app.  Refuses (returns false, nothing
 // installed) an id that fails app_manifest_id_valid() or when PSRAM is
@@ -116,6 +155,8 @@ int app_res_release_all(void (*release)(int kind, void *h));
 
 // Handles currently tracked (0 when no app is running).
 int app_res_count(void);
+// The entries the table has room for now (tests).
+int app_res_capacity(void);
 
 // ── Per-app config store (the native API's appconfig->load) ──────────────────
 // Bind the per-app store to `app_id` only if it names the running app

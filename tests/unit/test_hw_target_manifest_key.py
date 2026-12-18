@@ -61,3 +61,11 @@ def test_cosmetic_fields_do_not_affect_the_key():
     b["author"] = "bob"
     b["category"] = "games"
     assert _manifest_key(a) == _manifest_key(b)
+
+
+def test_opens_change_produces_a_different_key():
+    # The launcher's handler list (spec 5.2) comes from the cached `opens`.
+    assert _manifest_key(_manifest(opens=["mp3"])) != _manifest_key(_manifest(opens=["wav"]))
+    assert _manifest_key(_manifest()) != _manifest_key(_manifest(opens=["mp3"]))
+    assert (_manifest_key(_manifest(opens=["mp3", "wav"]))
+            == _manifest_key(_manifest(opens=["wav", "mp3"])))

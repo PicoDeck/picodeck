@@ -39,7 +39,7 @@ local Panels = {}
 -- ── Capability probes ───────────────────────────────────────────────────────
 -- The clip rect and partial flush are SDK additions that ship alongside this
 -- library; probe so the library degrades (layers overhang their panels) rather
--- than crashes on older firmware. Same pattern as apps/nonogram.
+-- than crashes on older firmware. Same pattern as Neurogram (PicoDeck/neurogram).
 
 local CAP = {
     clip      = type(disp.setClipRect) == "function"
@@ -106,6 +106,7 @@ Panels.Settings = {
     choiceColor      = disp.rgb(255, 210, 80),
     transitionMs     = 450,
     idleSkip         = true,       -- skip draw+flush on provably static frames
+    idleSleepMs      = 16,         -- Panels.start: sleep this long on such a frame
     useHwScroll      = true,       -- LCD-register scrolling for rigid vertical
                                    -- scroll sequences (see Comic:hwEligible)
     volume           = nil,        -- nil = leave system volume alone
@@ -137,6 +138,34 @@ local BTN = {
     LEFT = input.BTN_LEFT, RIGHT = input.BTN_RIGHT,
     ENTER = input.BTN_ENTER, ESC = input.BTN_ESC,
 }
+
+-- The keys, with the gamepad's D-pad, A and B merged in where the firmware
+-- has the gamepad helpers: a controller and rebound keys drive a comic too.
+-- Those six PAD_* bits are BTN_UP..BTN_ESC's own (os.h), so the masks stay
+-- in BTN_* space and a comic's advanceControl (a BTN_* constant) still works.
+local gp = picocalc.gamepad
+local PAD_NAV = 0
+if gp and gp.getButtonsRepeated then
+    PAD_NAV = gp.PAD_UP | gp.PAD_DOWN | gp.PAD_LEFT | gp.PAD_RIGHT
+              | gp.PAD_A | gp.PAD_B
+end
+
+local function readHeld()
+    if PAD_NAV == 0 then return input.getButtons() end
+    return input.getButtons() | (gp.getButtons() & PAD_NAV)
+end
+
+local function readPressed()
+    if PAD_NAV == 0 then return input.getButtonsPressed() end
+    return input.getButtonsPressed() | (gp.getButtonsPressed() & PAD_NAV)
+end
+
+-- Once per frame: input.getButtonsRepeated advances its clock per call.
+local function readRepeated()
+    local r = input.getButtonsRepeated and input.getButtonsRepeated() or 0
+    if PAD_NAV == 0 then return r end
+    return r | (gp.getButtonsRepeated() & PAD_NAV)
+end
 
 -- ── Validation ──────────────────────────────────────────────────────────────
 -- comicData is user-authored; fail loudly at new() with a path to the mistake
@@ -224,6 +253,9 @@ function Panels.validate(comicData)
                                  or not comicData.sequences[seq.nextSequence]) then
             vfail(spath, "nextSequence must index an existing sequence")
         end
+        if seq.choices then
+            vfail(spath, "choices belongs on a panel, not on a sequence")
+        end
         for pi, p in ipairs(seq.panels) do
             validatePanel(p, spath .. ".panels[" .. pi .. "]")
             if p.choices then
@@ -282,6 +314,7 @@ function Cache.new(source)
     return setmetatable({
         source    = source,
         images    = {},   -- path -> image userdata
+        missing   = {},   -- path -> true: failed to load, logged; not tried again until images are freed
         panelSets = {},   -- panel -> { paths... }
         pending   = nil,  -- path currently preloading on Core 1
     }, Cache)
@@ -306,6 +339,7 @@ end
 function Cache:get(path)
     local img = self.images[path]
     if img then return img end
+    if self.missing[path] then return nil end
     -- If Core 1 happens to be preloading exactly this image, collect it now
     -- rather than decoding twice.
     self:pollPreload()
@@ -313,6 +347,7 @@ function Cache:get(path)
     if img then return img end
     local ok, loaded = pcall(gfx.image.load, path)
     if not ok then
+        self.missing[path] = true
         sys.log("PANELS:ERR image load failed: " .. path)
         return nil
     end
@@ -322,7 +357,7 @@ end
 
 function Cache:ensurePanel(panel)
     for _, path in ipairs(panelImagePaths(self, panel)) do
-        if not self.images[path] then self:get(path) end
+        if not self.images[path] and not self.missing[path] then self:get(path) end
     end
 end
 
@@ -343,7 +378,7 @@ function Cache:prefetchPanel(panel)
     if not CAP.preload or self.pending then return end
     if psramFree() < Panels.Settings.minFreeBytes then return end
     for _, path in ipairs(panelImagePaths(self, panel)) do
-        if not self.images[path] then
+        if not self.images[path] and not self.missing[path] then
             local ok, started = pcall(gfx.image.preload, path)
             if ok and started then self.pending = path end
             return
@@ -366,11 +401,20 @@ function Cache:evictOutside(keep)
             dropped = true
         end
     end
-    if dropped then collectgarbage("step") end
+    if dropped then
+        self.missing = {}   -- a load that failed for memory may work now
+        -- Free the dropped images now, so the next prefetch sees the memory.
+        -- One basic step is small (the OS sets a 128 B step), so run them to
+        -- the end of the cycle, at most what one 8 KB step did.
+        for _ = 1, 64 do
+            if collectgarbage("step") then break end
+        end
+    end
 end
 
 function Cache:dropAll()
     self.images = {}
+    self.missing = {}
     if CAP.preload and self.pending then
         pcall(gfx.image.cancelPreload)
         self.pending = nil
@@ -1071,7 +1115,7 @@ function Comic:handleScrollInput(pressed, repeated, dt)
         -- ticks (33ms) beat against slower hardware frames, so tick-stepping
         -- moved 1-3 steps per frame in an uneven rhythm — judder. Velocity
         -- scaling keeps every drawn frame's movement proportional instead.
-        local held = input.getButtons()
+        local held = readHeld()
         local dir = 0
         if held & fwd ~= 0 then dir = 1 end
         if held & back ~= 0 then dir = -1 end
@@ -1147,6 +1191,7 @@ end
 
 function Comic:update()
     local S = Panels.Settings
+    self.idleThisFrame = false
     self.cache:pollPreload()
     self.audio:update()
 
@@ -1163,8 +1208,8 @@ function Comic:update()
     if dt > 100 then dt = 100 end
     self.lastFrameMs = now
 
-    local pressed = input.getButtonsPressed()
-    local repeated = input.getButtonsRepeated and input.getButtonsRepeated() or 0
+    local pressed = readPressed()
+    local repeated = readRepeated()
 
     -- Fades run to completion regardless of input.
     if self.state == "fade_out" or self.state == "fade_in" then
@@ -1274,6 +1319,9 @@ function Comic:update()
         self:hwAudioTriggers()
         self.dirty = false
         self.drewThisFrame = false
+        -- At rest unless a key or the gamepad is scrolling it: this path has
+        -- no live motion.
+        self.idleThisFrame = readHeld() == 0 and not self.scrollAnim
         return
     end
 
@@ -1287,6 +1335,7 @@ function Comic:update()
         self.drewThisFrame = true
     else
         self.drewThisFrame = false
+        self.idleThisFrame = true
     end
 end
 
@@ -1361,7 +1410,7 @@ function Panels.start(comicData, opts)
         sys.log("PANELS:ERR " .. tostring(err))
         while true do
             input.update()
-            if input.getButtonsPressed() & BTN.ESC ~= 0 then
+            if readPressed() & BTN.ESC ~= 0 then
                 return "error", err
             end
             drawErrorScreen(err)
@@ -1373,7 +1422,7 @@ function Panels.start(comicData, opts)
 
     while true do
         input.update()
-        local pressed = input.getButtonsPressed()
+        local pressed = readPressed()
 
         if errorInfo then
             if pressed & BTN.ESC ~= 0 then
@@ -1398,6 +1447,9 @@ function Panels.start(comicData, opts)
                 break
             elseif comic.drewThisFrame ~= false then
                 disp.flush()
+            elseif comic.idleThisFrame and Panels.Settings.idleSleepMs > 0 then
+                -- Nothing is moving: don't spin the CPU until a key comes.
+                sys.sleep(Panels.Settings.idleSleepMs)
             end
         end
     end

@@ -2,8 +2,6 @@
   "name": "Graphics Test",
   "version": "1.0",
   "author": "PicoDeck",
-  "icon": "",
   "category": "demos",
-  "repo": "PicoDeck/picodeck",
-  "min_firmware": "1.0.0"
+  "min_firmware": "0.7.0"
 }

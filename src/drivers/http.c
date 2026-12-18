@@ -1,5 +1,6 @@
 #include "http.h"
 #include "wifi.h"
+#include "net_close.h"
 #include "display.h"
 #include "mbedtls/platform.h"
 #include "mongoose.h"
@@ -18,8 +19,15 @@
 #ifndef PSRAM_UNCACHED_OFFSET  // SIM_FIRMWARE_NET: 0 (host heap has no alias)
 #define PSRAM_UNCACHED_OFFSET 0x04000000u
 #endif
+// The ring starts at the block's next 8-byte line, so RX_RING_SLACK more is
+// allocated. umm keeps a block's header on the line before that, through the
+// cached alias, and rewrites it whenever a neighbour is freed: a write-back of
+// that line replaced the bytes sent through the uncached alias, and 1 connection
+// in about 300 got its first 4 bytes back as umm's header, on the device.
+#define RX_RING_SLACK 8u
 static inline uint8_t *rx_buf_uncached(const uint8_t *cached_ptr) {
-  return (uint8_t *)((uintptr_t)cached_ptr + PSRAM_UNCACHED_OFFSET);
+  uintptr_t line = ((uintptr_t)cached_ptr + 7u) & ~(uintptr_t)7u;
+  return (uint8_t *)(line + PSRAM_UNCACHED_OFFSET);
 }
 
 static char *http_strdup(const char *s) {
@@ -43,16 +51,19 @@ enum { CH_SIZE = 0, CH_DATA, CH_DATA_CRLF, CH_TRAILER, CH_DONE };
 
 // A response head this large without its blank line is refused.
 #define HTTP_HEAD_MAX (HTTP_HEADER_BUF_MAX + 1024)
-// Body bytes Mongoose may hold beyond the ring before the transfer is failed
-// (there is no TCP backpressure on the device stack; see the report).
+// Body bytes Mongoose may hold beyond the ring before the transfer is failed.
 // Under Core 1's 128 KB Mongoose pool: one HTTPS connection uses ~35-40 KB
 // and growing nc->recv reallocates (old + new live at once), so the guard
 // fires before the pool runs out and the transfer fails with a clear error.
+// Flow control keeps a well-behaved server under it (below); it is what is
+// left for one that sends past the window.
 #define HTTP_RECV_OVERFLOW (32u * 1024u)
-// Ask Mongoose to stop reading (nc->is_full) past this much unconsumed
-// data.  Only the socket build (MG_ARCH_UNIX, the simulator) honours it;
-// the device's built-in TCP stack has no receive window, so there the
-// overflow guard is what stops a reader that falls behind.
+// Ask Mongoose to stop reading (nc->is_full) past this much unconsumed data.
+// The socket build (MG_ARCH_UNIX, the simulator) stops reading the socket; the
+// device's built-in TCP stack offers the server only what is left of
+// MG_TCPIP_RCVBUF (this much) after what it holds, so a reader that falls
+// behind slows the server down. c->recv can still end one TLS record (16 KB)
+// above this: 16 + 16 KB, HTTP_RECV_OVERFLOW (see MG_TCPIP_RCVBUF).
 #define HTTP_RECV_PAUSE (16u * 1024u)
 // How long http_alloc waits for a slot that is being released.
 #define HTTP_ALLOC_WAIT_MS 100
@@ -78,6 +89,10 @@ static inline uint32_t now_ms(void) {
 }
 static inline bool deadline_passed(uint32_t now, uint32_t deadline) {
   return deadline != 0 && (int32_t)(now - deadline) > 0;
+}
+// A deadline `ms` from now; 0 (never fires) when the timeout is off.
+static inline uint32_t deadline_after(uint32_t ms) {
+  return ms ? now_ms() + ms : 0;
 }
 
 // Atomically set pending callback bits (Core 1), unless being released
@@ -182,8 +197,7 @@ void http_c1_detach(http_conn_t *c) {
   struct mg_connection *nc = (struct mg_connection *)c->pcb;
   if (!nc)
     return;
-  nc->fn_data = NULL;  // no later event reaches the slot
-  nc->is_closing = 1;
+  net_close_conn(nc);  // no later event reaches the slot; it sends the FIN
   c->pcb = NULL;
 }
 
@@ -247,13 +261,18 @@ void http_c1_send_request(struct mg_connection *nc, http_conn_t *c) {
       (strstr(c->extra_hdrs, "Accept-Encoding:") != NULL ||
        strstr(c->extra_hdrs, "accept-encoding:") != NULL);
 
+  // Host carries the port unless it is the scheme's default (RFC 9110 7.2).
+  char port_suffix[8] = "";
+  if (c->port != (c->use_ssl ? 443 : 80))
+    snprintf(port_suffix, sizeof(port_suffix), ":%u", (unsigned)c->port);
+
   int off = snprintf(buf, need,
       "%s %s HTTP/1.1\r\n"
-      "Host: %s\r\n"
+      "Host: %s%s\r\n"
       "%s"
       "%s"
       "Connection: %s\r\n",
-      c->method, c->path ? c->path : "/", c->server,
+      c->method, c->path ? c->path : "/", c->server, port_suffix,
       has_ua ? "" : "User-Agent: PicoDeck/1.0\r\n",
       has_ae ? "" : "Accept-Encoding: identity\r\n",
       c->req_keep_alive ? "keep-alive" : "close");
@@ -281,7 +300,7 @@ void http_c1_send_request(struct mg_connection *nc, http_conn_t *c) {
   http_state_t st = st_get(c);
   if (st == HTTP_STATE_CONNECTING || st == HTTP_STATE_SENDING) {
     c->deadline_connect = 0;
-    c->deadline_read = now_ms() + c->req_read_timeout_ms;
+    c->deadline_read = deadline_after(c->req_read_timeout_ms);
     st_put(c, HTTP_STATE_HEADERS);
   }
   spin_unlock(s_lock, irq);
@@ -384,7 +403,7 @@ static bool c1_parse_head(struct mg_connection *nc, http_conn_t *c) {
     if (ok) {
       __atomic_store_n(&c->headers_done, true, __ATOMIC_RELEASE);
       c->deadline_connect = 0;
-      c->deadline_read = now_ms() + c->req_read_timeout_ms;
+      c->deadline_read = deadline_after(c->req_read_timeout_ms);
       st_put(c, HTTP_STATE_BODY);
       c->pending |= HTTP_CB_HEADERS;
     }
@@ -489,7 +508,7 @@ static bool c1_feed_body(struct mg_connection *nc, http_conn_t *c,
       c->pending |= HTTP_CB_REQUEST;
     // Bytes arrived or are waiting for ring space: the transfer is not idle.
     if (used || nc->recv.len)
-      c->deadline_read = now_ms() + c->req_read_timeout_ms;
+      c->deadline_read = deadline_after(c->req_read_timeout_ms);
   }
   spin_unlock(s_lock, irq);
 
@@ -500,8 +519,7 @@ static bool c1_feed_body(struct mg_connection *nc, http_conn_t *c,
   return true;
 }
 
-static void c1_complete(struct mg_connection *nc, http_conn_t *c,
-                        bool closing) {
+static void c1_complete(http_conn_t *c, bool closing) {
   uint32_t irq = spin_lock_blocking(s_lock);
   bool done = st_get(c) == HTTP_STATE_BODY;
   if (done) {
@@ -511,7 +529,7 @@ static void c1_complete(struct mg_connection *nc, http_conn_t *c,
   }
   spin_unlock(s_lock, irq);
   if (done && !closing && !c->req_keep_alive)
-    nc->is_closing = 1;
+    http_c1_detach(c);
 }
 
 // Body bytes still in nc->recv when the connection goes away: decode the
@@ -565,7 +583,7 @@ static void c1_process(struct mg_connection *nc, http_conn_t *c,
     if (!c1_spill_rest(nc, c))
       return;
     if (!c->chunked && c->content_length < 0) {
-      c1_complete(nc, c, true);  // close-delimited: the close ends the body
+      c1_complete(c, true);  // close-delimited: the close ends the body
       return;
     }
     if (!body_complete(c)) {
@@ -578,7 +596,7 @@ static void c1_process(struct mg_connection *nc, http_conn_t *c,
     }
   }
   if (body_complete(c)) {
-    c1_complete(nc, c, closing);
+    c1_complete(c, closing);
   } else if (nc->recv.len > HTTP_RECV_OVERFLOW) {
     // The app is not reading and Mongoose keeps buffering: give up rather
     // than exhaust Core 1's pool (and never report this as complete).
@@ -729,7 +747,7 @@ static http_conn_t *claim_slot(char *hdr, uint8_t *rx) {
 http_conn_t *http_alloc(void) {
   http_reap();
   char *hdr = umm_malloc(HTTP_HEADER_BUF_MAX);
-  uint8_t *rx = umm_malloc(HTTP_RECV_BUF_DEFAULT);
+  uint8_t *rx = umm_malloc(HTTP_RECV_BUF_DEFAULT + RX_RING_SLACK);
   if (!hdr || !rx) {
     printf("[HTTP] Failed to allocate connection buffers (OOM)\n");
     umm_free(hdr);
@@ -838,7 +856,7 @@ bool http_set_recv_buf(http_conn_t *c, uint32_t bytes) {
   // A fresh buffer rather than realloc: a realloc memcpy would leave stale
   // XIP cache lines on Core 0 for a buffer Core 1 writes (RP2350 has
   // per-core XIP caches, no hardware coherency for PSRAM).
-  uint8_t *nb = umm_malloc(bytes);
+  uint8_t *nb = umm_malloc(bytes + RX_RING_SLACK);
   if (!nb)
     return false;  // the old buffer stays
   uint32_t irq = spin_lock_blocking(s_lock);
@@ -851,6 +869,22 @@ bool http_set_recv_buf(http_conn_t *c, uint32_t bytes) {
   spin_unlock(s_lock, irq);
   umm_free(old);
   return true;
+}
+
+// The extra headers plus `Range: bytes=from-to` (`to` < 0: to the end).
+static char *headers_with_range(const char *extra_hdr, int32_t from,
+                                int32_t to) {
+  size_t cap = (extra_hdr ? strlen(extra_hdr) : 0) + 48;
+  char *h = umm_malloc(cap);
+  if (!h)
+    return NULL;
+  int off = snprintf(h, cap, "%s", extra_hdr ? extra_hdr : "");
+  if (to >= 0)
+    snprintf(h + off, cap - off, "Range: bytes=%ld-%ld\r\n", (long)from,
+             (long)to);
+  else
+    snprintf(h + off, cap - off, "Range: bytes=%ld-\r\n", (long)from);
+  return h;
 }
 
 static bool start_request(http_conn_t *c, const char *method, const char *path,
@@ -871,15 +905,19 @@ static bool start_request(http_conn_t *c, const char *method, const char *path,
 
   // Request buffers: Core 0 allocates and frees them; Core 1 only reads
   // them between CONN_REQ_HTTP_START and sending.  The body is binary.
+  // setByteRange's range goes out as one more extra header, for this request.
+  bool has_range = c->range_from >= 0;
   char *new_path = http_strdup(path);
-  char *new_hdrs = extra_hdr ? http_strdup(extra_hdr) : NULL;
+  char *new_hdrs = has_range ? headers_with_range(extra_hdr, c->range_from,
+                                                  c->range_to)
+                             : http_strdup(extra_hdr);
   char *new_tx = NULL;
   if (body && body_len > 0) {
     new_tx = umm_malloc(body_len);
     if (new_tx)
       memcpy(new_tx, body, body_len);
   }
-  if (!new_path || (extra_hdr && !new_hdrs) ||
+  if (!new_path || ((extra_hdr || has_range) && !new_hdrs) ||
       (body && body_len > 0 && !new_tx)) {
     umm_free(new_path);
     umm_free(new_hdrs);
@@ -896,6 +934,7 @@ static bool start_request(http_conn_t *c, const char *method, const char *path,
   c->extra_hdrs = new_hdrs;
   c->tx_buf = new_tx;
   c->tx_len = new_tx ? (uint32_t)body_len : 0;
+  c->range_from = c->range_to = -1;  // setByteRange is for the next request
   strncpy(c->method, method, sizeof(c->method) - 1);
   c->method[sizeof(c->method) - 1] = '\0';
 
@@ -918,7 +957,7 @@ static bool start_request(http_conn_t *c, const char *method, const char *path,
   c->req_connect_timeout_ms = c->connect_timeout_ms;
   c->req_read_timeout_ms = c->read_timeout_ms;
   c->req_max_transfer_ms = c->max_transfer_ms;
-  c->deadline_connect = now + c->req_connect_timeout_ms;
+  c->deadline_connect = deadline_after(c->req_connect_timeout_ms);
   c->deadline_read = 0;
   c->deadline_transfer =
       c->req_max_transfer_ms > 0 ? now + c->req_max_transfer_ms : 0;
@@ -946,6 +985,20 @@ bool http_get(http_conn_t *c, const char *path, const char *extra_hdr) {
 bool http_post(http_conn_t *c, const char *path, const char *extra_hdr,
                const char *body, size_t body_len) {
   return start_request(c, "POST", path, extra_hdr, body, body_len);
+}
+
+void http_fail_unstarted(http_conn_t *c) {
+  if (!c)
+    return;
+  uint32_t irq = spin_lock_blocking(s_lock);
+  http_state_t st = st_get(c);
+  if (st == HTTP_STATE_IDLE || st == HTTP_STATE_DONE) {
+    if (!c->err[0])  // out of memory has said so already
+      snprintf(c->err, sizeof(c->err), "WiFi not available");
+    c->status_code = 0;
+    st_put(c, HTTP_STATE_FAILED);
+  }
+  spin_unlock(s_lock, irq);
 }
 
 uint32_t http_read(http_conn_t *c, uint8_t *out, uint32_t len) {

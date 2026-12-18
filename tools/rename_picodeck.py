@@ -64,7 +64,9 @@ RULES = [
     (re.compile("picos" + NOT_SDK), "picodeck"),
 ]
 
-LEFTOVER = re.compile("[pP][iI][cC][oO][sS]" + NOT_SDK + r"|picocalc_os|jeffory\.dev")
+# "PicoSystem" is Pimoroni's handheld, not us: no rule rewrites it (the rules match case).
+NOT_PICOSYSTEM = r"(?!ystem)"
+LEFTOVER = re.compile("[pP][iI][cC][oO][sS]" + NOT_SDK + NOT_PICOSYSTEM + r"|picocalc_os|jeffory\.dev")
 # Binaries are never rewritten, but an app id or host compiled into one (a
 # native app's /data path) breaks at run time: --check says rebuild it.
 BINARY_LEFTOVER = re.compile(rb"com\.picos\.|picos\.jeffory\.dev")

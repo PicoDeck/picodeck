@@ -21,7 +21,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        target: [elf_plan, app_manifest, wav, qoa, hid_pad, chargrid_text, charshader]
+        target: [elf_plan, app_manifest, fs_grant, file_types, wav, qoa, hid_pad, chargrid_text, charshader]
     steps:
       - uses: actions/checkout@v4
 
@@ -41,6 +41,13 @@ jobs:
           # A new key every run (caches are immutable); restore the newest.
           key: fuzz-corpus-${{ matrix.target }}-${{ github.run_id }}
           restore-keys: fuzz-corpus-${{ matrix.target }}-
+
+      # make fuzz fetches the Lua core (download-lua → scripts/ci/fetch-lua.sh).
+      - name: Cache the Lua tarball
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/picodeck/lua-5.4.7.tar.gz
+          key: lua-5.4.7-9fbf5e28
 
       - name: Fuzz 120 s
         run: make fuzz FUZZ_TARGETS=${{ matrix.target }} FUZZ_SECONDS=120

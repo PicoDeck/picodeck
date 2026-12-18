@@ -35,6 +35,7 @@ static void test_full_manifest(void) {
   CHECK(!a.has_root_filesystem);
   CHECK_EQ_U32(a.system_clock_khz, 250000);
   CHECK_EQ_U32(a.min_psram_kb, 4096);
+  CHECK_STR(a.opens, "");  // no "opens" in this JSON
 }
 
 static void test_defaults(void) {
@@ -57,6 +58,7 @@ static void test_defaults(void) {
   CHECK_STR(b.description, "");
   CHECK_STR(b.category, "");
   CHECK(!b.has_http);
+  CHECK_STR(b.opens, "");
   CHECK_EQ_U32(b.min_psram_kb, 0);
 }
 
@@ -172,7 +174,8 @@ static void test_ints(void) {
 
 // system_clock_khz: only the validated clocks; anything else is the default.
 static void test_system_clock_table(void) {
-  static const uint32_t ok[] = {125000, 150000, 200000, 250000, 300000};
+  static const uint32_t ok[] = {125000, 150000, 200000, 250000, 266000,
+                                300000};
   char j[64];
   for (unsigned i = 0; i < sizeof(ok) / sizeof(ok[0]); i++) {
     snprintf(j, sizeof(j), "{\"system_clock_khz\": %lu}", (unsigned long)ok[i]);
@@ -267,6 +270,46 @@ static void test_id_valid(void) {
   CHECK(!app_manifest_id_valid(longid));
 }
 
+// An id too long for app_entry_t.id must not be cut into a valid shorter id:
+// the cut copy would share /data/<id> with the app that really has that id.
+static void test_overlong_id_is_refused(void) {
+  char json[512], id[300];
+  for (int len = 78; len <= 82; len++) {
+    memset(id, 'a', (size_t)len);
+    id[len] = '\0';
+    snprintf(json, sizeof(json), "{\"id\": \"%s\"}", id);
+    app_entry_t a = parse(json);
+    if (len <= 79) {
+      CHECK(app_manifest_id_valid(a.id));
+      CHECK_STR(a.id, id);
+    } else {
+      CHECK(!app_manifest_id_valid(a.id));
+    }
+  }
+  // With another field after it, and an escape that decodes to fit: the length
+  // that counts is the decoded one, as for the id the app ends up with.
+  memset(id, 'b', 200);
+  id[200] = '\0';
+  snprintf(json, sizeof(json), "{\"id\": \"%s\", \"name\": \"N\"}", id);
+  app_entry_t a = parse(json);
+  CHECK(!app_manifest_id_valid(a.id));
+  CHECK_STR(a.name, "N");
+  memset(id, 'c', 78);
+  id[78] = '\0';
+  snprintf(json, sizeof(json), "{\"id\": \"%s\\u0064\"}", id);  // 79 decoded
+  a = parse(json);
+  CHECK(app_manifest_id_valid(a.id));
+  // A missing id still defaults, cut to fit as before: it names only this app's
+  // directory, and nobody chose it.
+  char dir[120];
+  memset(dir, 'd', sizeof(dir) - 1);
+  dir[sizeof(dir) - 1] = '\0';
+  app_entry_t b;
+  memset(&b, 0x5a, sizeof(b));
+  app_manifest_parse("{}", 2, dir, &b);
+  CHECK(app_manifest_id_valid(b.id));
+}
+
 static void test_hidden_name_valid(void) {
   CHECK(app_hidden_name_valid("probe"));
   CHECK(app_hidden_name_valid("hwp_bench-2.v1"));
@@ -292,10 +335,60 @@ static void test_hidden_name_valid(void) {
   CHECK(!app_hidden_name_valid(n64));
 }
 
+static void test_opens_parsed(void) {
+  app_entry_t a = parse("{\"opens\": [\"mp3\", \"WAV\", \".qoa\"]}");
+  CHECK_STR(a.opens, "mp3 wav qoa");  // folded; one leading dot ignored
+  CHECK(app_requirements_has(a.opens, "wav"));
+  CHECK(!app_requirements_has(a.opens, "mp"));
+}
+
+static void test_opens_drops_invalid(void) {
+  // too long, a dot, empty, not a string, a slash, ok, duplicate, ".."
+  app_entry_t a = parse("{\"opens\": [\"abcdefghi\", \"a.b\", \"\", 7, "
+                        "\"mp/3\", \"ok\", \"OK\", \"..\"]}");
+  CHECK_STR(a.opens, "ok");
+}
+
+static void test_opens_eight_chars_fit(void) {
+  app_entry_t a = parse("{\"opens\": [\"abcdefgh\"]}");
+  CHECK_STR(a.opens, "abcdefgh");
+}
+
+static void test_opens_caps_at_16(void) {
+  char json[512] = "{\"opens\": [";
+  char want[160] = "";
+  for (int i = 1; i <= 20; i++) {
+    char e[16];
+    snprintf(e, sizeof(e), "e%02d", i);
+    strcat(json, i > 1 ? ", \"" : "\"");
+    strcat(json, e);
+    strcat(json, "\"");
+    if (i <= APP_OPENS_MAX) {
+      if (i > 1) strcat(want, " ");
+      strcat(want, e);
+    }
+  }
+  strcat(json, "]}");
+  app_entry_t a = parse(json);
+  CHECK_STR(a.opens, want);
+  CHECK(strlen(a.opens) < sizeof(a.opens));
+}
+
+static void test_opens_missing_or_malformed(void) {
+  app_entry_t a = parse("{}");
+  CHECK_STR(a.opens, "");
+  app_entry_t b = parse("{\"opens\": \"mp3\"}");  // not an array
+  CHECK_STR(b.opens, "");
+  app_entry_t c = parse("{\"opens\": [\"mp3\"");  // unterminated
+  CHECK_STR(c.opens, "");
+  app_entry_t d = parse("{\"opens\": []}");
+  CHECK_STR(d.opens, "");
+}
+
 // Every committed app.json parses to a valid id.
 static void test_real_manifests(void) {
-  static const char *k_apps[] = {"hello", "hello_c", "editor", "snake", "store",
-                                 "guinea_pig", "panels_demo", "c64", "dos86"};
+  static const char *k_apps[] = {"hello", "hello_c", "snake", "store",
+                                 "guinea_pig", "panels_demo", "c64"};
   for (size_t i = 0; i < sizeof(k_apps) / sizeof(k_apps[0]); i++) {
     char path[512];
     snprintf(path, sizeof(path), "%s/apps/%s/app.json", PICODECK_ROOT, k_apps[i]);
@@ -315,6 +408,67 @@ static void test_real_manifests(void) {
   }
 }
 
+static void test_id_reserved(void) {
+  CHECK(app_manifest_id_reserved("script.x"));
+  CHECK(app_manifest_id_reserved("SCRIPT.x"));
+  CHECK(app_manifest_id_reserved("script."));
+  CHECK(!app_manifest_id_reserved("scripts.x"));
+  CHECK(!app_manifest_id_reserved("script"));
+  CHECK(!app_manifest_id_reserved("com.script.x"));
+  CHECK(!app_manifest_id_reserved(""));
+  CHECK(!app_manifest_id_reserved(NULL));
+}
+
+static void test_script_entry(void) {
+  app_entry_t a;
+  CHECK(app_manifest_script_entry("/scripts/My Dice.lua", &a));
+  CHECK_STR(a.id, "script.my_dice"); CHECK_STR(a.name, "My Dice"); CHECK_STR(a.path, "/scripts");
+  CHECK_STR(a.main_file, "My Dice.lua"); CHECK(a.is_script); CHECK_STR(a.requirements, ""); CHECK_STR(a.opens, "");
+  CHECK(a.type == APP_TYPE_LUA);
+  CHECK(app_manifest_id_valid(a.id));
+  CHECK(app_manifest_script_entry("/top.lua", &a)); CHECK_STR(a.path, "/"); CHECK_STR(a.id, "script.top");
+  CHECK(!app_manifest_script_entry("/scripts/notes.txt", &a));
+  CHECK(!app_manifest_script_entry("/scripts/.lua", &a));
+  CHECK(!app_manifest_script_entry("top.lua", &a));
+  // a 100-character name is refused (past main_file: 63 characters)
+  char p[160], n[101];
+  memset(n, 'A', 100); n[100] = 0;
+  snprintf(p, sizeof p, "/s/%s.lua", n);
+  CHECK(!app_manifest_script_entry(p, &a));  // past main_file (63 characters)
+  memset(n, 'A', 59); n[59] = 0;             // 59 + ".lua" = 63: fits
+  snprintf(p, sizeof p, "/s/%s.lua", n);
+  CHECK(app_manifest_script_entry(p, &a));
+  CHECK(app_manifest_id_valid(a.id));
+  CHECK_EQ_U32(strlen(a.id), 7 + 59);
+  // boundaries: a 63-character file name fits, 64 does not
+  memset(n, 'b', 60); n[60] = 0;
+  snprintf(p, sizeof p, "/s/%s.lua", n);
+  CHECK(!app_manifest_script_entry(p, &a));
+  // a folder of 127 characters fits, 128 does not
+  char d[200];
+  memset(d, 'd', 127); d[0] = '/'; d[127] = 0;
+  snprintf(p, sizeof p, "%s/x.lua", d);
+  CHECK(app_manifest_script_entry(p, &a)); CHECK_EQ_U32(strlen(a.path), 127);
+  memset(d, 'd', 128); d[0] = '/'; d[128] = 0;
+  snprintf(p, sizeof p, "%s/x.lua", d);
+  CHECK(!app_manifest_script_entry(p, &a));
+  // a leading '.', a '..' and non-ASCII bytes become '_': the id stays valid
+  CHECK(app_manifest_script_entry("/s/.x.lua", &a)); CHECK_STR(a.id, "script._x");
+  CHECK(app_manifest_id_valid(a.id));
+  CHECK(app_manifest_script_entry("/s/a..b.lua", &a)); CHECK_STR(a.id, "script.a._b");
+  CHECK(app_manifest_id_valid(a.id));
+  CHECK(app_manifest_script_entry("/s/caf\xc3\xa9.lua", &a)); CHECK_STR(a.id, "script.caf__");
+  CHECK(app_manifest_id_valid(a.id));
+  // a trailing dot in the name becomes '_'
+  CHECK(app_manifest_script_entry("/s/a..lua", &a)); CHECK_STR(a.id, "script.a_");
+  CHECK(app_manifest_id_valid(a.id));
+  // a folder that does not fit path[128] is refused
+  char deep[200];
+  memset(deep, 'd', sizeof deep); deep[0] = '/'; deep[150] = 0;
+  strcat(deep, "/x.lua");
+  CHECK(!app_manifest_script_entry(deep, &a));
+}
+
 int main(void) {
   test_full_manifest();
   test_defaults();
@@ -327,7 +481,15 @@ int main(void) {
   test_system_clock_table();
   test_truncation_and_bounds();
   test_id_valid();
+  test_overlong_id_is_refused();
   test_hidden_name_valid();
+  test_opens_parsed();
+  test_opens_drops_invalid();
+  test_opens_eight_chars_fit();
+  test_opens_caps_at_16();
+  test_opens_missing_or_malformed();
   test_real_manifests();
+  test_script_entry();
+  test_id_reserved();
   return check_report("test_app_manifest");
 }

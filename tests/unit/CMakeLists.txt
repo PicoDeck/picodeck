@@ -61,6 +61,9 @@ picodeck_unit_test(test_font SOURCES ${SRC}/fonts/font.c ${SRC}/fonts/font_6x8.c
                    ${SRC}/fonts/font_8x12.c INCLUDES ${SRC}/fonts)
 picodeck_unit_test(test_elf_plan SOURCES ${SRC}/os/elf_plan.c)
 picodeck_unit_test(test_fs_path SOURCES ${SRC}/os/fs_path.c)
+picodeck_unit_test(test_open_session SOURCES ${SRC}/os/open_session.c ${SRC}/os/fs_path.c
+                   ${SRC}/os/mv_path.c ${CMAKE_CURRENT_SOURCE_DIR}/fakes/umm_fake.c
+                   INCLUDES ${PICODECK_ROOT}/simulator/stubs ${SRC}/os)
 picodeck_unit_test(test_app_manifest SOURCES ${SRC}/os/app_manifest.c)
 picodeck_unit_test(test_wav SOURCES ${SRC}/drivers/wav.c INCLUDES ${SRC}/drivers)
 # QOA probing/decode for the fileplayer, against the vendored reference
@@ -82,14 +85,26 @@ picodeck_unit_test(test_avi_index INCLUDES ${SRC}/drivers)
 picodeck_unit_test(test_kbd_event_queue INCLUDES ${SRC}/drivers)
 # The gamepad layer of the same decode (keys -> PAD_* through the pad map).
 picodeck_unit_test(test_kbd_pad INCLUDES ${SRC}/drivers)
+# The keys hidden from the app after the system menu, until they are released.
+picodeck_unit_test(test_kbd_hide INCLUDES ${SRC}/drivers)
 # Pad sources (the `pad` dev command, the simulator's controller, later a BT
 # or USB pad) ORed into the same gamepad.
 picodeck_unit_test(test_pad_source SOURCES ${SRC}/drivers/pad_source.c INCLUDES ${SRC}/drivers)
+# The button auto-repeat clock (input.getButtonsRepeated, gamepad.getButtonsRepeated).
+picodeck_unit_test(test_btn_repeat SOURCES ${SRC}/os/btn_repeat.c)
 # A Bluetooth pad's HID descriptor and reports -> PAD_* (bt_pad.c's parser).
 picodeck_unit_test(test_hid_pad SOURCES ${SRC}/drivers/hid_pad.c INCLUDES ${SRC}/drivers)
 # The Bluetooth pads' bonding store (link keys + paired pads, on the SD card).
 picodeck_unit_test(test_bt_pad_store SOURCES ${SRC}/drivers/bt_pad_store.c INCLUDES ${SRC}/drivers)
 picodeck_unit_test(test_kbd_bus SOURCES ${SRC}/drivers/kbd_bus.c INCLUDES ${SRC}/drivers)
+# What the launcher owes back after WiFi's disconnect around an app's own clock
+# (header-only).
+picodeck_unit_test(test_wifi_rejoin INCLUDES ${SRC}/drivers)
+picodeck_unit_test(test_serial_frame)
+find_package(Threads REQUIRED)
+picodeck_unit_test(test_console_gate SOURCES ${SRC}/console_gate.c
+                   INCLUDES ${CMAKE_CURRENT_SOURCE_DIR}/fakes/console_gate ${SRC})
+target_link_libraries(test_console_gate PRIVATE Threads::Threads)
 # The default alarm pool fix (cmake/picodeck_pico_time.cmake, #58): the
 # cancellation pass cut out of the patched pico_time the firmware build
 # generates, from the SDK's time.c when PICO_SDK_PATH has one the patch
@@ -140,12 +155,19 @@ target_compile_options(test_display_clip PRIVATE -ffp-contract=off)
 # The 3D pipeline (src/os/gfx3d.c) over host malloc; -ffp-contract=off as on
 # the device so shared edges stay bit-identical.
 picodeck_unit_test(test_gfx3d SOURCES ${SRC}/os/gfx3d.c INCLUDES ${SRC}/drivers
-                   DEFINES GFX3D_MALLOC=malloc GFX3D_FREE=free)
+                   DEFINES GFX3D_MALLOC=gfx3d_test_malloc GFX3D_FREE=free GFX3D_TEST)
 target_link_libraries(test_gfx3d PRIVATE m)
 target_compile_options(test_gfx3d PRIVATE -ffp-contract=off -Wdouble-promotion)
+# sdk/host: the app-facing gfx3d table (gfx3d_api.c) on the host, for apps' own tests.
+picodeck_unit_test(test_gfx3d_host SOURCES ${SRC}/os/gfx3d.c ${SRC}/os/gfx3d_api.c
+                   ${PICODECK_ROOT}/sdk/host/gfx3d_host.c
+                   INCLUDES ${SRC}/drivers ${PICODECK_ROOT}/sdk/host
+                   DEFINES GFX3D_MALLOC=malloc GFX3D_FREE=free)
+target_link_libraries(test_gfx3d_host PRIVATE m)
+target_compile_options(test_gfx3d_host PRIVATE -ffp-contract=off)
 # picocalc.chargrid core (src/os/chargrid*.c) over host malloc.
 picodeck_unit_test(test_chargrid SOURCES ${SRC}/os/chargrid.c ${SRC}/os/chargrid_shapes.c
-                   ${SRC}/os/chargrid_text.c ${SRC}/os/text_wrap.c
+                   ${SRC}/os/color256.c ${SRC}/os/chargrid_text.c ${SRC}/os/text_wrap.c
                    ${SRC}/fonts/font_6x8.c ${SRC}/fonts/font.c
                    INCLUDES ${SRC}/fonts
                    DEFINES CG_MALLOC=malloc CG_FREE=free)
@@ -153,7 +175,25 @@ target_compile_options(test_chargrid PRIVATE -ffp-contract=off -Wdouble-promotio
 # The chargrid renderer: fast pair stores and the per-pixel path vs a reference.
 picodeck_unit_test(test_chargrid_render
                    SOURCES ${SRC}/os/chargrid.c ${SRC}/os/chargrid_shapes.c ${SRC}/os/chargrid_render.c
+                   ${SRC}/os/color256.c
                    DEFINES CG_MALLOC=malloc CG_FREE=free)
+# The 256-colour table through its two readers: a new grid's palette and the
+# terminal's ANSI codes (simulator/stubs first: umm_malloc.h for terminal.c).
+picodeck_unit_test(test_color256
+                   SOURCES ${SRC}/os/color256.c ${SRC}/os/chargrid.c ${SRC}/os/chargrid_shapes.c
+                   ${SRC}/os/terminal.c ${SRC}/os/terminal_parser.c
+                   ${CMAKE_CURRENT_SOURCE_DIR}/fakes/umm_fake.c
+                   INCLUDES ${PICODECK_ROOT}/simulator/stubs
+                   DEFINES CG_MALLOC=malloc CG_FREE=free)
+target_compile_options(test_color256 PRIVATE -Wno-unused-parameter)  # terminal.c
+# The terminal's ANSI parser, over the real terminal.
+picodeck_unit_test(test_terminal_parser
+                   SOURCES ${SRC}/os/color256.c ${SRC}/os/chargrid.c ${SRC}/os/chargrid_shapes.c
+                   ${SRC}/os/terminal.c ${SRC}/os/terminal_parser.c
+                   ${CMAKE_CURRENT_SOURCE_DIR}/fakes/umm_fake.c
+                   INCLUDES ${PICODECK_ROOT}/simulator/stubs
+                   DEFINES CG_MALLOC=malloc CG_FREE=free)
+target_compile_options(test_terminal_parser PRIVATE -Wno-unused-parameter)  # terminal.c
 # Lattice hash, value noise and fBm (src/os/noise.h, header-only).
 picodeck_unit_test(test_noise)
 target_compile_options(test_noise PRIVATE -ffp-contract=off -Wdouble-promotion)
@@ -212,6 +252,17 @@ picodeck_unit_test(test_mv_op SOURCES ${SRC}/os/mv_op.c ${SRC}/os/mv_path.c
 set_source_files_properties(${FATFS_DIR}/ff.c ${FATFS_DIR}/ffunicode.c
                 PROPERTIES COMPILE_OPTIONS "-w")
 
+# The firmware's SD driver over the vendored FatFS on a RAM disk: the watchdog
+# feeds of long transfers (counted by fakes/feedcount), short writes, copy stop.
+set(FEEDCOUNT ${CMAKE_CURRENT_SOURCE_DIR}/fakes/feedcount)
+picodeck_unit_test(test_sdcard_driver SOURCES ${SRC}/drivers/sdcard.c
+                ${SRC}/drivers/fat_within.c ${FATFS_DIR}/ff.c
+                ${FATFS_DIR}/ffunicode.c
+                ${CMAKE_CURRENT_SOURCE_DIR}/fakes/umm_fake.c
+                INCLUDES ${FEEDCOUNT} ${PICODECK_ROOT}/simulator/stubs ${FATFS_DIR}
+                ${SRC} ${SRC}/drivers)
+target_link_libraries(test_sdcard_driver PRIVATE Threads::Threads)
+
 # The simulator's SD-root containment (host filesystem; sim_log_err faked).
 picodeck_unit_test(test_sim_sdcard SOURCES ${PICODECK_ROOT}/simulator/hal/hal_sdcard.c
                 INCLUDES ${PICODECK_ROOT}/simulator/hal ${SRC}
@@ -226,6 +277,12 @@ picodeck_unit_test(test_config SOURCES ${SRC}/os/config.c ${SD_FAKE}
                 INCLUDES ${SD_INCLUDES})
 picodeck_unit_test(test_appconfig SOURCES ${SRC}/os/appconfig.c ${SD_FAKE}
                 INCLUDES ${SD_INCLUDES})
+# File types: per-type choices, first sight, resolution, /system/file-types.json.
+picodeck_unit_test(test_file_types SOURCES ${SRC}/os/file_types.c
+                ${SRC}/os/app_manifest.c ${SD_FAKE} INCLUDES ${SD_INCLUDES})
+# The files the firmware owns on the card (issue #92): written at boot.
+picodeck_unit_test(test_card_files SOURCES ${SRC}/os/card_files.c ${SD_FAKE}
+                INCLUDES ${FEEDCOUNT} ${SD_INCLUDES})
 # Gamepad bindings: key names, the one-button-per-key rule, the JSON files.
 picodeck_unit_test(test_gamepad_map SOURCES ${SRC}/os/gamepad_map.c ${SD_FAKE}
                 INCLUDES ${SD_INCLUDES})
@@ -233,6 +290,7 @@ picodeck_unit_test(test_gamepad_map SOURCES ${SRC}/os/gamepad_map.c ${SD_FAKE}
 picodeck_unit_test(test_gamepad_edit SOURCES ${SRC}/os/gamepad_edit.c
                 ${SRC}/os/gamepad_map.c ${SD_FAKE} INCLUDES ${SD_INCLUDES})
 picodeck_unit_test(test_app_files SOURCES ${SRC}/os/app_identity.c
+                ${SRC}/os/open_session.c ${SRC}/os/fs_path.c ${SRC}/os/mv_path.c
                 ${SRC}/os/app_manifest.c ${SRC}/os/appconfig.c ${SD_FAKE}
                 INCLUDES ${SD_INCLUDES})
 if(NOT EXISTS "${CMAKE_BINARY_DIR}/generated/miniz/miniz_export.h")
@@ -247,7 +305,7 @@ picodeck_unit_test(test_zip_archive SOURCES ${SRC}/os/zip_archive.c
                 ${PICODECK_ROOT}/third_party/miniz/miniz_tdef.c
                 ${PICODECK_ROOT}/third_party/miniz/miniz_zip.c
                 ${SD_FAKE}
-                INCLUDES ${SD_INCLUDES} ${PICODECK_ROOT}/third_party/miniz
+                INCLUDES ${FEEDCOUNT} ${SD_INCLUDES} ${PICODECK_ROOT}/third_party/miniz
                 ${CMAKE_BINARY_DIR}/generated/miniz
                 DEFINES PICODECK_SIMULATOR MINIZ_NO_STDIO MINIZ_NO_ARCHIVE_WRITING_APIS
                 MINIZ_NO_ZLIB_COMPATIBLE_NAMES)
@@ -292,7 +350,7 @@ target_compile_definitions(libmad_host PRIVATE FPM_64BIT HAVE_STDINT_H=1
             NDEBUG=1 OPT_SPEED=1 OPT_SSO=1 PROGMEM=)
 target_compile_options(libmad_host PRIVATE -O2 -w)
 picodeck_unit_test(test_mp3_fed SOURCES ${SRC}/drivers/mp3_player.c
-                ${SRC}/os/core0_idle.c ${SD_FAKE}
+                ${SRC}/os/core0_idle.c ${SD_FAKE} fake_gfx3d_lend.c
                 INCLUDES ${SD_INCLUDES})
 target_link_libraries(test_mp3_fed PRIVATE libmad_host)
 # The pico/critical_section.h stub leaves a parameter unused.
@@ -303,18 +361,19 @@ target_link_options(test_mp3_fed PRIVATE -Wl,--wrap=mad_synth_granule)
 # ...and its decode loop at the ends of the input buffer (no frame lost
 # where a refill ends), from a file (the SD fake) and fed.
 picodeck_unit_test(test_mp3_refill SOURCES ${SRC}/drivers/mp3_player.c
-                ${SRC}/os/core0_idle.c ${SD_FAKE}
+                ${SRC}/os/core0_idle.c ${SD_FAKE} fake_gfx3d_lend.c
                 INCLUDES ${SD_INCLUDES})
 target_link_libraries(test_mp3_refill PRIVATE libmad_host)
 target_compile_options(test_mp3_refill PRIVATE -Wno-unused-parameter)
 # ...and what its decoder writes (a mono frame's samples, in order) and when
 # (ahead, in Core 0's idle windows).
 picodeck_unit_test(test_mp3_decode SOURCES ${SRC}/drivers/mp3_player.c
-                ${SRC}/os/core0_idle.c ${SD_FAKE}
+                ${SRC}/os/core0_idle.c ${SD_FAKE} fake_gfx3d_lend.c
                 INCLUDES ${SD_INCLUDES})
 target_link_libraries(test_mp3_decode PRIVATE libmad_host)
 target_compile_options(test_mp3_decode PRIVATE -Wno-unused-parameter)
-# The ID3v2 tags an MP3 file's audio starts after (header-only).
+# The ID3 tags in an MP3 file (header-only): those its audio starts after, and
+# what counts as one further on.
 picodeck_unit_test(test_mp3_id3 INCLUDES ${SRC}/drivers)
 # libmad a granule at a time (mp3_player.c's half frames) against the
 # whole-frame decode: the same PCM.
@@ -345,12 +404,48 @@ target_link_libraries(test_ota_verify PRIVATE picodeck_host_mbedtls)
 picodeck_unit_test(test_ca_bundle SOURCES ${SRC}/drivers/ca_bundle.c
                 INCLUDES ${SRC}/drivers)
 target_link_libraries(test_ca_bundle PRIVATE picodeck_host_mbedtls)
+# Mongoose's built-in TCP (the device's stack; the firmware-net simulator has it
+# on sockets instead): the resend and the close against a scripted peer, and under
+# TLS on the firmware's mbedTLS configuration, with Core 1's allocator.
+set(MG_TEST_DEFINES MG_ENABLE_TCPIP=1 MG_ENABLE_SOCKET=0 MG_ENABLE_CUSTOM_MILLIS=1
+    MG_IO_SIZE=8192)
+picodeck_unit_test(test_mg_tcp_resend SOURCES ${SRC}/drivers/net_close.c
+                INCLUDES ${PICODECK_ROOT}/third_party/mongoose ${SRC}/drivers
+                DEFINES ${MG_TEST_DEFINES} MG_TLS=MG_TLS_NONE)
+# mongoose.c is third-party: not held to -Werror's extra warnings.
+target_compile_options(test_mg_tcp_resend PRIVATE -Wno-error)
+add_library(mg_tls_test_mbedtls STATIC ${_picodeck_mbedtls_srcs})
+target_include_directories(mg_tls_test_mbedtls SYSTEM PUBLIC "${PICODECK_MBEDTLS_DIR}/include")
+target_compile_definitions(mg_tls_test_mbedtls PUBLIC
+    MBEDTLS_CONFIG_FILE="${CMAKE_CURRENT_SOURCE_DIR}/fixtures/mbedtls_tls_test_config.h")
+target_compile_options(mg_tls_test_mbedtls PRIVATE -w)
+picodeck_unit_test(test_mg_tls_resend
+                SOURCES ${SRC}/drivers/net_close.c ${SRC}/os/core1_alloc.c
+                INCLUDES ${PICODECK_ROOT}/third_party/mongoose ${SRC}/drivers
+                DEFINES ${MG_TEST_DEFINES} MG_TLS=MG_TLS_MBED
+                        MG_ENABLE_CUSTOM_CALLOC=1)
+target_compile_options(test_mg_tls_resend PRIVATE -Wno-error)
+target_link_libraries(test_mg_tls_resend PRIVATE mg_tls_test_mbedtls)
+
 # The signature verifiers behind picocalc.crypto.rsaVerify / ecdsaP256Verify:
 # crypto.c over the firmware's mbedTLS, with real SSH-format vectors.
 picodeck_unit_test(test_crypto_verify
                 SOURCES ${SRC}/os/crypto.c ${SRC}/os/ssh_blob.c ${SD_FAKE}
                 INCLUDES ${SD_INCLUDES})
 target_link_libraries(test_crypto_verify PRIVATE picodeck_host_mbedtls)
+# apps/ssh's key exchange: its Lua on the device's VM configuration over the real
+# crypto bridge, crypto.c and mbedTLS, with recorded OpenSSH handshakes and, where
+# the machine has sshd (it is skipped otherwise), against the real thing.
+if(TARGET lua_host)
+    picodeck_unit_test(test_ssh_transport
+                    SOURCES ${SRC}/os/crypto.c ${SRC}/os/ssh_blob.c
+                            ${SRC}/os/lua_bridge_crypto.c ${SD_FAKE}
+                    INCLUDES ${SD_INCLUDES})
+    target_link_libraries(test_ssh_transport PRIVATE lua_host picodeck_host_mbedtls)
+    add_test(NAME test_ssh_transport_live COMMAND test_ssh_transport --live)
+    set_tests_properties(test_ssh_transport_live PROPERTIES SKIP_RETURN_CODE 77
+        ENVIRONMENT "ASAN_OPTIONS=detect_leaks=1:abort_on_error=0;UBSAN_OPTIONS=print_stacktrace=1:halt_on_error=1")
+endif()
 
 picodeck_unit_test(test_small_alloc SOURCES ${SRC}/os/small_alloc.c)
 
@@ -361,7 +456,7 @@ endif()
 # The chargrid shader: compiler (Task 4), VM and outputs (Tasks 5-6). Its
 # allocations go through cg_test_alloc.h, so a test can refuse them.
 picodeck_unit_test(test_charshader SOURCES ${SRC}/os/charshader_compile.c ${SRC}/os/charshader_vm.c
-                   ${SRC}/os/chargrid.c ${SRC}/os/chargrid_shapes.c)
+                   ${SRC}/os/chargrid.c ${SRC}/os/chargrid_shapes.c ${SRC}/os/color256.c)
 target_compile_options(test_charshader PRIVATE -ffp-contract=off -Wdouble-promotion
                        -include ${CMAKE_CURRENT_SOURCE_DIR}/cg_test_alloc.h)
 target_link_libraries(test_charshader PRIVATE m)
@@ -382,7 +477,7 @@ target_link_libraries(test_splash_render PRIVATE m)
 # arm-none-eabi-gcc (with newlib's rdimon) or qemu-arm.
 set(XCHECK_SOURCES ${CMAKE_CURRENT_SOURCE_DIR}/charshader_xcheck.c
     ${SRC}/os/charshader_compile.c ${SRC}/os/charshader_vm.c
-    ${SRC}/os/chargrid.c ${SRC}/os/chargrid_shapes.c)
+    ${SRC}/os/chargrid.c ${SRC}/os/chargrid_shapes.c ${SRC}/os/color256.c)
 add_executable(charshader_xcheck ${XCHECK_SOURCES})
 target_include_directories(charshader_xcheck PRIVATE ${SRC}/os)
 target_compile_definitions(charshader_xcheck PRIVATE CG_MALLOC=malloc CG_FREE=free)
@@ -410,7 +505,7 @@ if(XCHECK_SKIP)
     add_test(NAME test_charshader_m33 COMMAND ${CMAKE_COMMAND} -E echo "SKIPPED: ${XCHECK_SKIP}")
     set_tests_properties(test_charshader_m33 PROPERTIES SKIP_REGULAR_EXPRESSION "SKIPPED:")
 else()
-    file(GLOB XCHECK_HEADERS ${SRC}/os/charshader*.h ${SRC}/os/chargrid.h ${SRC}/os/noise.h
+    file(GLOB XCHECK_HEADERS ${SRC}/os/charshader*.h ${SRC}/os/chargrid.h ${SRC}/os/color256.h ${SRC}/os/noise.h
          ${SRC}/fonts/font.h)
     set(XCHECK_ELFS "")
     foreach(opt O2 Os)
@@ -469,5 +564,45 @@ else()
                      -DM33=${CMAKE_CURRENT_BINARY_DIR}/splash_xcheck_m33_
                      -P ${CMAKE_CURRENT_SOURCE_DIR}/charshader_xcheck.cmake)
     set_tests_properties(test_splash_m33 PROPERTIES
+        ENVIRONMENT "ASAN_OPTIONS=detect_leaks=1:abort_on_error=0;UBSAN_OPTIONS=print_stacktrace=1:halt_on_error=1")
+endif()
+
+# gfx3d's textured rasteriser on the Cortex-M33 against the host, bit for bit: its
+# written-out pixel loop against the C it stands in for, across every multiplier, and
+# coverage where an edge goes NaN. The same toolchain checks, flags and comparison script.
+set(TEX_XCHECK_SOURCES ${CMAKE_CURRENT_SOURCE_DIR}/gfx3d_tex_xcheck.c ${SRC}/os/gfx3d.c)
+add_executable(gfx3d_tex_xcheck ${TEX_XCHECK_SOURCES})
+target_include_directories(gfx3d_tex_xcheck PRIVATE ${SRC}/os ${SRC}/drivers
+                           ${CMAKE_CURRENT_SOURCE_DIR})
+target_compile_definitions(gfx3d_tex_xcheck PRIVATE GFX3D_MALLOC=malloc GFX3D_FREE=free GFX3D_TEST)
+target_compile_options(gfx3d_tex_xcheck PRIVATE -ffp-contract=off -Wdouble-promotion
+                       ${PICODECK_UNIT_SAN_FLAGS})
+target_link_options(gfx3d_tex_xcheck PRIVATE ${PICODECK_UNIT_SAN_FLAGS})
+target_link_libraries(gfx3d_tex_xcheck PRIVATE m)
+if(XCHECK_SKIP)
+    add_test(NAME test_gfx3d_tex_m33 COMMAND ${CMAKE_COMMAND} -E echo "SKIPPED: ${XCHECK_SKIP}")
+    set_tests_properties(test_gfx3d_tex_m33 PROPERTIES SKIP_REGULAR_EXPRESSION "SKIPPED:")
+else()
+    set(TEX_XCHECK_ELFS "")
+    foreach(opt O2 Os)
+        set(elf ${CMAKE_CURRENT_BINARY_DIR}/gfx3d_tex_xcheck_m33_${opt}.elf)
+        add_custom_command(OUTPUT ${elf}
+            COMMAND ${PICODECK_ARM_GCC} ${M33_FLAGS} -${opt} -std=gnu11 -ffp-contract=off
+                    -Wall -Wextra -Wdouble-promotion -I${SRC}/os -I${SRC}/drivers
+                    -I${CMAKE_CURRENT_SOURCE_DIR} -DGFX3D_MALLOC=malloc -DGFX3D_FREE=free
+                    -DGFX3D_TEST --specs=rdimon.specs ${TEX_XCHECK_SOURCES} -lm -o ${elf}
+            DEPENDS ${TEX_XCHECK_SOURCES} ${SRC}/os/gfx3d.h ${SRC}/os/gfx3d_tex.h
+                    ${SRC}/drivers/display_clip.h ${CMAKE_CURRENT_SOURCE_DIR}/gfx3d_tex_scene.h
+            COMMENT "Building the textured rasteriser's cross-check for the Cortex-M33 (-${opt})"
+            VERBATIM)
+        list(APPEND TEX_XCHECK_ELFS ${elf})
+    endforeach()
+    add_custom_target(gfx3d_tex_xcheck_m33 ALL DEPENDS ${TEX_XCHECK_ELFS})
+    add_test(NAME test_gfx3d_tex_m33
+             COMMAND ${CMAKE_COMMAND} -DHOST=$<TARGET_FILE:gfx3d_tex_xcheck>
+                     -DQEMU=${PICODECK_QEMU_ARM}
+                     -DM33=${CMAKE_CURRENT_BINARY_DIR}/gfx3d_tex_xcheck_m33_
+                     -P ${CMAKE_CURRENT_SOURCE_DIR}/charshader_xcheck.cmake)
+    set_tests_properties(test_gfx3d_tex_m33 PROPERTIES
         ENVIRONMENT "ASAN_OPTIONS=detect_leaks=1:abort_on_error=0;UBSAN_OPTIONS=print_stacktrace=1:halt_on_error=1")
 endif()

@@ -10,25 +10,48 @@
 
 #include <limits.h>
 #include <string.h>
+#include <strings.h>
 
 // ── Filesystem sandbox ──────────────────────────────────────────────────────
 // Apps may touch only (unless "root-filesystem" is granted):
 //   /apps/<dir>/   — read-only (their own bundle)
 //   /data/<id>/    — read + write (their own data directory)
 //   /system/lib/   — read-only (shared libraries)
+// and, for an app launched with a file (APP_FILE):
+//   the file's folder and its direct children — read-only (fs.listDir of a
+//     subfolder returns the names in it; its files cannot be read)
+//   the file itself — read + write when the app that asked could write it
+//     (the dev console's launch-file: always), else read-only
 // Relative paths and any path containing ".." are always rejected.
 //
 // The identity and grants come from app_identity (set in C by the runner),
-// never from the APP_DIR / APP_ID / APP_REQUIREMENTS globals, which the app
-// can overwrite.  The rules themselves are fs_path_allowed() (fs_path.c,
-// host-tested).
+// never from the APP_DIR / APP_ID / APP_REQUIREMENTS / APP_FILE globals,
+// which the app can overwrite.  The rules themselves are fs_path_allowed_ex()
+// (fs_path.c, host-tested), fed by app_identity_access().
 
 bool fs_sandbox_check(lua_State *L, const char *path, bool write) {
   (void)L;
-  const app_identity_t *me = app_identity_current();
-  if (!me)
-    return fs_path_allowed(path, write, NULL, NULL, false);
-  return fs_path_allowed(path, write, me->dir, me->data_dir, me->root_fs);
+  fs_access_t a;
+  app_identity_access(&a);
+  return fs_path_allowed_ex(path, write, &a);
+}
+
+// The SD volume root ("/", "//", "/.", "/./"...: slashes and whole "."
+// segments only). FatFS f_stat refuses it (the root has no
+// directory entry) while the simulator's host stat() succeeds, so exists /
+// stat / isDir answer for it here, identically on both: an existing, empty-
+// sized directory. fs_sandbox_check lets "/" through only for a root-filesystem
+// app or one opened with a file at the root (grant_dir "/": the folder itself
+// is readable). A delete of "/" still needs write, which only grant_file
+// gives, and grant_file is never "/".
+static bool path_is_root(const char *path) {
+  if (path[0] != '/') return false;
+  for (const char *c = path; *c;) {
+    if (*c == '/') { c++; continue; }
+    if (c[0] == '.' && (c[1] == '/' || c[1] == '\0')) { c++; continue; }
+    return false;
+  }
+  return true;
 }
 
 // ── File handles ────────────────────────────────────────────────────────────
@@ -236,21 +259,6 @@ static void fs_file_register_mt(lua_State *L) {
   lb_register_type(L, FS_FILE_MT, l_fs_file_methods, l_fs_file_meta);
 }
 
-// The SD volume root ("/", "//", "/.", "/./"...: slashes and whole "."
-// segments only). FatFS f_stat refuses it (the root has no
-// directory entry) while the simulator's host stat() succeeds, so exists /
-// stat / isDir answer for it here, identically on both: an existing, empty-
-// sized directory. Only a root-filesystem app gets past fs_sandbox_check.
-static bool path_is_root(const char *path) {
-  if (path[0] != '/') return false;
-  for (const char *c = path; *c;) {
-    if (*c == '/') { c++; continue; }
-    if (c[0] == '.' && (c[1] == '/' || c[1] == '\0')) { c++; continue; }
-    return false;
-  }
-  return true;
-}
-
 static int l_fs_exists(lua_State *L) {
   const char *path = luaL_checkstring(L, 1);
   if (!fs_sandbox_check(L, path, false)) {
@@ -336,12 +344,16 @@ static void listdir_cb(const sdcard_entry_t *e, void *user) {
   lua_rawseti(L, ctx->tidx, ++ctx->n);
 }
 
-// Returns an array of {name, is_dir, size} tables, or an empty table on error.
+// Returns an array of {name, is_dir, size, ...} tables, or an empty table on
+// error. Refused by the sandbox: the empty table and "permission denied", so
+// `for _, e in ipairs(fs.listDir(p))` still works.
 static int l_fs_listDir(lua_State *L) {
   const char *path = luaL_checkstring(L, 1);
   lua_newtable(L);
-  if (!fs_sandbox_check(L, path, false))
-    return 1; // return empty table
+  if (!fs_sandbox_check(L, path, false)) {
+    lua_pushliteral(L, "permission denied");
+    return 2;
+  }
   listdir_ctx_t ctx = {L, lua_gettop(L), 0};
   sdcard_list_dir(path, listdir_cb, &ctx);
   return 1;
@@ -353,7 +365,13 @@ static int l_fs_mkdir(lua_State *L) {
     lua_pushboolean(L, false);
     return 1;
   }
-  lua_pushboolean(L, sdcard_mkdir(path));
+  if (path_is_root(path)) {  // f_mkdir refuses it; the host's says it exists
+    lua_pushboolean(L, true);
+    return 1;
+  }
+  // FatFS reports any existing name as "exists": a file is not a directory.
+  sdcard_stat_t st;
+  lua_pushboolean(L, sdcard_mkdir(path) && sdcard_stat(path, &st) && st.is_dir);
   return 1;
 }
 
@@ -397,6 +415,14 @@ static int l_fs_browse(lua_State *L) {
   if (start_path != root_path && !fs_sandbox_check(L, start_path, false))
     start_path = root_path;
 
+  // Esc walks up to the boundary and cancels there. A start outside the data
+  // root is its own boundary (the data root would be neither above it nor
+  // where the user came from, and the browser would jump there).
+  size_t n = strlen(root_path);
+  if (strncasecmp(start_path, root_path, n) != 0 ||
+      (start_path[n] != '\0' && start_path[n] != '/'))
+    root_path = start_path;
+
   char selected[192];
   if (file_browser_show(start_path, root_path, selected, sizeof(selected))) {
     lua_pushstring(L, selected);
@@ -414,6 +440,11 @@ static int l_fs_delete(lua_State *L) {
     lua_pushstring(L, "permission denied");
     return 2;
   }
+  if (path_is_root(path)) {
+    lua_pushboolean(L, false);
+    lua_pushliteral(L, "cannot delete the volume root");
+    return 2;
+  }
   if (sdcard_delete(path)) {
     lua_pushboolean(L, true);
     return 1;
@@ -429,6 +460,13 @@ static int l_fs_delete_recursive(lua_State *L) {
   if (!fs_sandbox_check(L, path, true)) {
     lua_pushboolean(L, false);
     lua_pushstring(L, "permission denied");
+    return 2;
+  }
+  // Refused here on both targets. The device's sdcard_stat happens to refuse
+  // the root; the simulator's host walk would empty the whole card.
+  if (path_is_root(path)) {
+    lua_pushboolean(L, false);
+    lua_pushliteral(L, "cannot delete the volume root");
     return 2;
   }
   if (sdcard_delete_recursive(path)) {
@@ -466,7 +504,7 @@ static int l_fs_rename(lua_State *L) {
 // ── picocalc.fs.copy(src, dst [, progress_fn]) → ok [, err] ─────────────────
 typedef struct { lua_State *L; int fn_ref; } copy_progress_ctx_t;
 
-static void copy_progress_trampoline(uint32_t done, uint32_t total, void *user) {
+static bool copy_progress_trampoline(uint32_t done, uint32_t total, void *user) {
   copy_progress_ctx_t *ctx = (copy_progress_ctx_t *)user;
   lua_rawgeti(ctx->L, LUA_REGISTRYINDEX, ctx->fn_ref);
   lua_pushinteger(ctx->L, (lua_Integer)done);
@@ -474,6 +512,9 @@ static void copy_progress_trampoline(uint32_t done, uint32_t total, void *user) 
   if (lua_pcall(ctx->L, 2, 0, 0) != LUA_OK)
     lua_pop(ctx->L, 1);  // errors in the callback are ignored (one per chunk
                          // would otherwise pile up on the stack)
+  // An exit request (sys.exit() in the callback, Exit App from the menu its
+  // service pass may open) stops the copy; the app exits at the next instruction.
+  return !lua_bridge_exit_requested();
 }
 
 static int l_fs_copy(lua_State *L) {
@@ -597,7 +638,10 @@ static int l_fs_glob(lua_State *L) {
   const char *path    = luaL_checkstring(L, 1);
   const char *pattern = luaL_checkstring(L, 2);
   lua_newtable(L);
-  if (!fs_sandbox_check(L, path, false)) return 1;
+  if (!fs_sandbox_check(L, path, false)) {  // as listDir
+    lua_pushliteral(L, "permission denied");
+    return 2;
+  }
   glob_ctx_t ctx = {L, lua_gettop(L), 0, pattern};
   sdcard_list_dir(path, glob_cb, &ctx);
   return 1;

@@ -13,10 +13,15 @@
 
 #include "os.h"
 #include "os_overlay.h"
-#include "native_loader.h"   // native_file_adopt / native_file_drop
+#include "native_loader.h"   // native_file_adopt / native_file_drop, native_res_*
+#include "umm_malloc.h"
 #include "sdcard.h"
 #include "font_registry.h"
+#include "idle_dim.h"
+#include "app_identity.h"
+#include "file_open.h"
 #include "hal/hal_timing.h"
+#include "hardware/clocks.h"
 
 // The simulator's drivers, declared as unicorn_trampolines.c declares them
 // (their headers pull in firmware-only code).
@@ -55,6 +60,26 @@ bool sim_native_should_exit(void) {
     return v;
 }
 
+// API 12 (sys->openFile/openedFile/wasReturned), as src/main.c's: the same
+// file_open_request, the same exit request on success, the C-owned identity.
+int sim_native_open_file(const char *path, uint32_t flags) {
+    char why[96];
+    if (!path) return FILE_OPEN_BAD_PATH;
+    int st = (int)file_open_request(path, flags, why, sizeof(why));
+    if (st == FILE_OPEN_OK) s_exit = true;
+    return st;
+}
+
+const char *sim_native_opened_file(void) {
+    const app_identity_t *me = app_identity_current();
+    return me && me->opened_file[0] ? me->opened_file : NULL;
+}
+
+bool sim_native_was_returned(void) {
+    const app_identity_t *me = app_identity_current();
+    return me && me->returned;
+}
+
 // ── The host API table for compiled-in native apps ─────────────────────────
 // Firmware gives native apps g_api as src/main.c wires it. The desktop
 // simulator's Unicorn trampolines never read g_api (they call the drivers
@@ -66,7 +91,9 @@ bool sim_native_should_exit(void) {
 //     in, swapped, unless a drawing call wrote the back buffer since the last
 //     present: the Unicorn trampolines' EMU_FB_BASE rule, so an app that
 //     mixes raw pixels and drawing calls in one frame sees the drawing win;
-//   * fs->open adopts the handle, so the launcher's teardown closes it;
+//   * fs->open adopts the handle, so the launcher's teardown closes it, and
+//     psram->qmiAlloc's blocks and gfx3d's contexts and meshes are tracked as
+//     the firmware's per-launch table tracks them; psram has no PIO PSRAM;
 //   * entries the simulator has no implementation for stay NULL:
 //     sys->reboot and fs->browse.
 // No function-pointer casts: WebAssembly traps an indirect call whose type
@@ -273,6 +300,10 @@ static void napi_set_audio_callback(void (*cb)(void)) {
     atomic_store(&g_native_audio_callback, cb);
 }
 
+uint32_t sim_native_clock_khz(void) { return clock_get_hz(clk_sys) / 1000u; }
+
+static void napi_reset_idle_timer(void) { idle_dim_note_activity(); }
+
 static const picocalc_sys_t s_sys = {
     .getTimeMs = hal_get_time_ms,
     .getTimeUs = hal_get_time_us,
@@ -285,6 +316,12 @@ static const picocalc_sys_t s_sys = {
     .poll = sim_native_poll,
     .shouldExit = sim_native_should_exit,
     .setAudioCallback = napi_set_audio_callback,
+    .getFirmwareId = firmware_id,
+    .getClockKhz = sim_native_clock_khz,
+    .resetIdleTimer = napi_reset_idle_timer,
+    .openFile = sim_native_open_file,
+    .openedFile = sim_native_opened_file,
+    .wasReturned = sim_native_was_returned,
 };
 
 static const picocalc_input_t s_input = {
@@ -377,6 +414,48 @@ static const picocalc_audio_t s_audio = {
     .pushSamples = audio_push_samples,
 };
 
+// ── PSRAM ──────────────────────────────────────────────────────────────────
+// No PIO PSRAM, as in the Unicorn trampolines: the pio entries say so and do
+// nothing. qmiAlloc is umm_malloc, adopted as the firmware's native loader
+// adopts it, so a block the app leaves is freed at the launch's teardown.
+
+static bool napi_pio_available(void) { return false; }
+static void napi_pio_read(uint32_t addr, uint8_t *dst, uint32_t len) {
+    (void)addr; (void)dst; (void)len;
+}
+static void napi_pio_write(uint32_t addr, const uint8_t *src, uint32_t len) {
+    (void)addr; (void)src; (void)len;
+}
+static void *napi_qmi_alloc(uint32_t size) {
+    return native_res_adopt(NATIVE_RES_QMI, umm_malloc(size));
+}
+static void napi_qmi_free(void *p) { native_res_drop(NATIVE_RES_QMI, p); }
+
+static const picocalc_psram_t s_psram = {
+    .pioAvailable = napi_pio_available,
+    .pioBulkAvailable = napi_pio_available,
+    .pioRead = napi_pio_read,
+    .pioWrite = napi_pio_write,
+    .pioBulkRead = napi_pio_read,
+    .pioBulkWrite = napi_pio_write,
+    .qmiAlloc = napi_qmi_alloc,
+    .qmiFree = napi_qmi_free,
+};
+
+// ── 3D ─────────────────────────────────────────────────────────────────────
+
+static pc3d_t napi_gfx3d_create(int capacity) {
+    return native_res_adopt(NATIVE_RES_GFX3D, g_gfx3d_api.create(capacity));
+}
+static void napi_gfx3d_destroy(pc3d_t g) { native_res_drop(NATIVE_RES_GFX3D, g); }
+static pc3dmesh_t napi_gfx3d_mesh_new(const pc3d_mesh_desc_t *d) {
+    return native_res_adopt(NATIVE_RES_GFX3D_MESH, g_gfx3d_api.meshNew(d));
+}
+static void napi_gfx3d_mesh_free(pc3dmesh_t m) { native_res_drop(NATIVE_RES_GFX3D_MESH, m); }
+static void napi_gfx3d_end(pc3d_t g) { g_gfx3d_api.end(g); s_drawn = true; }
+
+static picocalc_gfx3d_t s_gfx3d;
+
 void sim_native_api_wire(PicoCalcAPI *api) {
     api->display = &s_display;
     api->sys = &s_sys;
@@ -384,6 +463,14 @@ void sim_native_api_wire(PicoCalcAPI *api) {
     api->perf = &s_perf;
     api->fs = &s_fs;
     api->audio = &s_audio;
+    api->psram = &s_psram;
+    s_gfx3d = g_gfx3d_api;
+    s_gfx3d.create = napi_gfx3d_create;
+    s_gfx3d.destroy = napi_gfx3d_destroy;
+    s_gfx3d.meshNew = napi_gfx3d_mesh_new;
+    s_gfx3d.meshFree = napi_gfx3d_mesh_free;
+    s_gfx3d.end = napi_gfx3d_end;
+    api->gfx3d = &s_gfx3d;
 }
 
 // ── App lifetime ───────────────────────────────────────────────────────────

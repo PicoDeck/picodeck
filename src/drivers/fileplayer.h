@@ -100,6 +100,8 @@ void fileplayer_set_rate(fileplayer_t *player, float rate);
 float fileplayer_get_rate(const fileplayer_t *player);
 
 void fileplayer_update(void);
+// Core 1's tick gate: false while the active player has work this tick (runs from RAM).
+bool fileplayer_core1_idle(void);
 // True if the stream starved while this player was playing since the last
 // call (or play()); reading clears it.
 bool fileplayer_did_underrun(fileplayer_t *player);

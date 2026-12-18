@@ -82,8 +82,10 @@ CASES = {
     "not_arm": (dict(e_machine=62), "ELF: must be ARM"),
     "entry_outside_image": (dict(e_entry=0x10001),
                             "ELF: entry point out of bounds"),
-    "image_too_large": (  # > the simulator's 8 MB code region
+    "image_too_large": (  # > the loaders' 7 MB limit
         dict(load=dict(p_memsz=0x01000000)), "ELF: image too large"),
+    "hard_float": (dict(e_flags=0x05000400),  # EF_ARM_ABI_FLOAT_HARD
+                   "ELF: hard-float ABI (-mfloat-abi=hard) not supported"),
     "no_pt_load": (dict(load=dict(p_type=6)),  # PT_PHDR
                    "ELF: no PT_LOAD segments"),
     # R_ARM_PC24 (1): ABS32/GLOB_DAT/JUMP_SLOT are known (skipped but
@@ -138,8 +140,8 @@ def wait_stderr(sim, mark: int, pattern: str, timeout: float = 5.0) -> str:
 
 
 def expected_error(reason: str, case: str) -> str:
-    # image_too_large carries the simulator's code-region size as detail
-    return (reason + ": > 8388608 byte code region"
+    # image_too_large carries the limit as detail
+    return (reason + ": > 7340032 byte limit"
             if case == "image_too_large" else reason)
 
 
@@ -162,6 +164,10 @@ def test_malformed_elf_refused(simulator, test_sd_card, case):
     knobs, reason = CASES[case]
     name = f"badelf_{case}"
     stage_native_app(test_sd_card, name, build_elf(**knobs))
+    # On a fresh card the launcher's boot scan writes /system/file-types.json
+    # (types it sees for the first time), and on a busy host it may still be
+    # writing it: wait for the scan's last step, or the snapshot races it.
+    simulator.wait_for_log(r"^\[OPEN\] file types noted: ", timeout=LOAD_TIMEOUT, src="os")
     before = sd_snapshot(test_sd_card)
     mark = len(simulator.get_output()["stderr"].splitlines())
 

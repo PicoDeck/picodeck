@@ -64,6 +64,21 @@ endif()
 picodeck_generate_update_pubkey(${CMAKE_BINARY_DIR}/generated/ota_pubkey.c
                              ${PICODECK_UPDATE_PUBKEY_PEM})
 
+# ── The files the firmware owns on the SD card (issue #92) ────────────────────
+# The App Store, System Update and /system/lib, packed into the image by
+# tools/card_files.py (the one list of what is bundled) and written to the card
+# at boot by src/os/card_files.c. Runs on every build; the .c is rewritten only
+# when the bundle changes, so an unchanged bundle recompiles nothing.
+find_package(Python3 REQUIRED COMPONENTS Interpreter)
+set(PICODECK_CARD_FILES_C ${CMAKE_BINARY_DIR}/generated/card_files_data.c)
+add_custom_target(picodeck_card_files
+    COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tools/card_files.py
+            --repo ${CMAKE_SOURCE_DIR} --out ${PICODECK_CARD_FILES_C}
+    BYPRODUCTS ${PICODECK_CARD_FILES_C}
+    COMMENT "Bundling the firmware's card files"
+    VERBATIM)
+set_source_files_properties(${PICODECK_CARD_FILES_C} PROPERTIES GENERATED TRUE)
+
 # ── Lua 5.4 ──────────────────────────────────────────────────────────────────
 # Lua is added as a git submodule or downloaded into third_party/lua-5.4/
 # See README.md for setup instructions.
@@ -266,6 +281,7 @@ pico_generate_pio_header(pio_psram_lib ${PIO_PSRAM_DIR}/psram_spi.pio)
 
 add_executable(picodeck
     src/main.c
+    src/console_gate.c
     src/dev_commands.c
     src/dev_ops.c
     src/os/mv_op.c
@@ -276,11 +292,16 @@ add_executable(picodeck
     src/os/native_loader.c
     src/os/elf_plan.c
     src/os/fs_path.c
+    src/os/open_session.c
     src/os/app_identity.c
     src/os/app_manifest.c
+    src/os/file_types.c
+    src/os/file_open.c
+    src/os/open_with.c
     src/os/lua_bridge.c
     src/os/lua_bridge_display.c
     src/os/lua_bridge_input.c
+    src/os/btn_repeat.c
     src/os/lua_bridge_gamepad.c
     src/os/gamepad.c
     src/os/gamepad_map.c
@@ -301,7 +322,10 @@ add_executable(picodeck
     src/os/lua_bridge_graphics.c
     src/os/lua_bridge_3d.c
     src/os/gfx3d.c
+    src/os/gfx3d_api.c
+    src/os/firmware_id.c
     src/os/lua_bridge_gfx3d.c
+    src/os/color256.c
     src/os/chargrid.c
     src/os/chargrid_shapes.c
     src/os/chargrid_text.c
@@ -330,6 +354,7 @@ add_executable(picodeck
     src/os/small_alloc.c
     src/os/core1_alloc.c
     src/os/system_menu.c
+    src/os/default_apps_page.c
     src/os/idle_dim.c
     src/os/screenshot.c
     src/os/terminal.c
@@ -348,6 +373,8 @@ add_executable(picodeck
     src/os/ota_update.c
     src/os/ota_verify.c
     ${CMAKE_BINARY_DIR}/generated/ota_pubkey.c
+    src/os/card_files.c
+    ${PICODECK_CARD_FILES_C}
     src/fonts/font.c
     src/fonts/font_registry.c
     src/fonts/font_6x8.c
@@ -390,6 +417,7 @@ add_executable(picodeck
     src/drivers/ca_bundle.c
     src/drivers/http.c
     src/drivers/tcp.c
+    src/drivers/net_close.c
     src/drivers/mod_player.c
     src/drivers/pio_psram.c
     src/drivers/qmi_psram.c
@@ -402,6 +430,9 @@ add_executable(picodeck
     third_party/miniz/miniz_tdef.c
     third_party/miniz/miniz_zip.c
 )
+
+include(${CMAKE_SOURCE_DIR}/cmake/picodeck_firmware_id.cmake)
+picodeck_firmware_id(picodeck ${CMAKE_SOURCE_DIR})
 
 target_include_directories(picodeck PRIVATE
     src/usb/
@@ -470,6 +501,9 @@ set_source_files_properties(
 
 # Text rendering (drawText, the HUD of every game): -O2 like the blitters.
 set_source_files_properties(src/fonts/font.c PROPERTIES COMPILE_OPTIONS "-O2")
+
+# Terminal cell rendering (editor, ssh, every terminal app): -O2 like font.c.
+set_source_files_properties(src/os/terminal_render.c PROPERTIES COMPILE_OPTIONS "-O2")
 
 # gfx3d: -O2 like the display blitters (DISP_HOT), and no FMA contraction so a
 # triangle edge shared by two triangles evaluates bit-identically in both.
@@ -566,11 +600,27 @@ endif()
 # Enable USB serial for stdio (printf goes to USB-C serial — handy for debug)
 pico_enable_stdio_usb(picodeck 1)
 pico_enable_stdio_uart(picodeck 1)
+# panic() opens the console gate before it prints; Core 1 waits for a lock without
+# touching the default alarm pool, and an interrupt does not wait for the print
+# locks at all (all in src/console_gate.c).
+target_link_options(picodeck PRIVATE "LINKER:--wrap=panic"
+                    "LINKER:--wrap=best_effort_wfe_or_timeout"
+                    "LINKER:--wrap=mutex_try_enter_block_until")
 
 pico_generate_pio_header(picodeck ${CMAKE_CURRENT_SOURCE_DIR}/src/drivers/lcd_spi.pio)
 
 # Generate UF2, map, and disassembly
 pico_add_extra_outputs(picodeck)
+add_dependencies(picodeck picodeck_card_files)
+
+# System Update and the boot refuse an image over OTA_MAX_SIZE: fail the build
+# instead (after pico_add_extra_outputs, whose POST_BUILD writes picodeck.bin).
+add_custom_command(TARGET picodeck POST_BUILD
+    COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tools/check_image_size.py
+            $<TARGET_FILE_DIR:picodeck>/picodeck.bin
+            --header ${CMAKE_SOURCE_DIR}/src/os/ota_verify.h
+    COMMENT "Checking the image against OTA_MAX_SIZE"
+    VERBATIM)
 
 # ── Compiler flags ────────────────────────────────────────────────────────────
 
@@ -587,6 +637,9 @@ target_compile_definitions(picodeck PRIVATE
     PICODECK_VERSION="${PICODECK_VERSION}"
     PICO_RP2350=1
     PICO_MALLOC_PANIC=0   # Return NULL on SRAM OOM instead of HardFault
+    # A log line waits for the UART's FIFO: 2.4 ms for 60 bytes at 115200, on
+    # whichever core logged. The USB port is virtual and has no baud rate.
+    PICO_DEFAULT_UART_BAUD_RATE=921600
     PICO_STACK_SIZE=4096  # Reduced to 4KB to fit in SCRATCH_X/Y
     # MSPLIM on both cores; main.c supplies the hook to add a margin.
     PICO_USE_STACK_GUARDS=1
@@ -621,7 +674,11 @@ add_custom_command(TARGET picodeck POST_BUILD
 set(_hot_ld ${CMAKE_SOURCE_DIR}/src/hot_text.ld)
 target_link_options(picodeck PRIVATE "LINKER:-T,${_hot_ld}")
 set_property(TARGET picodeck APPEND PROPERTY LINK_DEPENDS ${_hot_ld})
-find_package(Python3 REQUIRED COMPONENTS Interpreter)
+# After hot_text.ld on the link line: its INSERT names a section from there, and
+# with that section missing ld silently puts this one at the start of flash.
+# gfx3d, display and fonts at their own fixed cache sets (src/hot_gfx.ld).
+target_link_options(picodeck PRIVATE "LINKER:-T,${CMAKE_SOURCE_DIR}/src/hot_gfx.ld")
+set_property(TARGET picodeck APPEND PROPERTY LINK_DEPENDS ${CMAKE_SOURCE_DIR}/src/hot_gfx.ld)
 add_custom_command(TARGET picodeck POST_BUILD
     COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tools/check_hot_text.py
             --nm ${CMAKE_NM} $<TARGET_FILE:picodeck>

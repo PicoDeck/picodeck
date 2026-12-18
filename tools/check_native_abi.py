@@ -10,8 +10,9 @@ PicoCalcAPI and its sub-tables exist three times:
 A mismatch shifts every field after it; `version`, the tail field, then reads
 as garbage (this has happened). The checks:
 
-  - every picocalc_*_t, pczip_stat_t and PicoCalcAPI declaration is the same
-    in (1) and (2), member by member (comments and spacing ignored);
+  - every picocalc_*_t, pc3d_*_t, pczip_stat_t and PicoCalcAPI declaration is the
+    same in (1) and (2), member by member (comments and spacing ignored);
+  - PICODECK_API_VERSION in sdk/native/os.h equals g_api.version in src/main.c;
   - g_api.version in src/main.c equals the version the trampolines write, and
     they write it at offsetof(PicoCalcAPI, version) with api_struct_size ==
     sizeof(PicoCalcAPI), and a table pointer at every other offset (tables
@@ -81,7 +82,7 @@ def parse_structs(*headers: Path) -> dict[str, list[str]]:
 def abi_structs(structs: dict) -> dict:
     return {k: v for k, v in structs.items()
             if k == "PicoCalcAPI" or k == "pczip_stat_t"
-            or re.fullmatch(r"picocalc_\w+_t", k)}
+            or re.fullmatch(r"(picocalc|pc3d)_\w+_t", k)}
 
 
 def api_layout(headers=None) -> dict:
@@ -142,6 +143,16 @@ def check_headers() -> list[str]:
                 f"{b[i] if i < len(b) else '<end>'!r} "
                 f"({len(a)} vs {len(b)} members)")
     return problems
+
+
+def check_sdk_version(version: int) -> list[str]:
+    m = re.search(r"#define\s+PICODECK_API_VERSION\s+(\d+)", (SDK_DIR / "os.h").read_text())
+    if not m:
+        return ["sdk/native/os.h: no PICODECK_API_VERSION define"]
+    if int(m.group(1)) != version:
+        return [f"sdk/native/os.h: PICODECK_API_VERSION is {m.group(1)}; "
+                f"src/main.c sets g_api.version = {version}"]
+    return []
 
 
 def check_trampolines(layout: dict, version: int) -> list[str]:
@@ -226,7 +237,8 @@ def main() -> int:
 
     layout = api_layout()
     version = api_version()
-    problems = check_headers() + check_trampolines(layout, version)
+    problems = (check_headers() + check_sdk_version(version)
+                + check_trampolines(layout, version))
     if args.cc:
         if not shutil.which(args.cc):
             problems.append(f"compiler not found: {args.cc}")

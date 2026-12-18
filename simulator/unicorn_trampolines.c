@@ -29,6 +29,8 @@
 #include "appconfig.h"
 #include "image_api.h"
 #include "font_registry.h"
+#include "gfx3d.h"
+#include "idle_dim.h"
 #include "app_identity.h"
 #include "native_loader.h"
 #include "os_overlay.h"
@@ -49,16 +51,10 @@ extern char *uc_read_string(uc_engine *uc, uint32_t addr);
 #define EMU_API_BASE        0xE0000000u
 #define EMU_TRAMP_BASE      0xF0000000u
 #define EMU_REVCALL_BASE    0xF0010000u
-#define EMU_HEAP_BASE       0x40000000u
-#define EMU_HEAP_SIZE       (4u * 1024 * 1024)
 
 // From unicorn_runner.c
 extern uint32_t heap_alloc(uint32_t size);
 extern void heap_free(uint32_t addr);
-
-// Heap functions made accessible (they were static in unicorn_runner.c,
-// so we re-declare here and they will be moved to non-static later)
-// Actually, let's just include them as extern and make them non-static in runner.
 
 // Display functions (from simulator stubs)
 extern void display_clear(uint16_t color);
@@ -99,6 +95,7 @@ extern char kbd_get_char(void);
 extern uint32_t kbd_get_pad(void);
 extern uint32_t kbd_get_pad_pressed(void);
 extern uint32_t kbd_get_pad_released(void);
+extern float kbd_get_pad_axis(int axis);
 #include "gamepad.h"  // gamepad_get_label (src/os)
 
 // Timing
@@ -184,6 +181,7 @@ extern void sound_player_stop(sound_player_t *player);
 extern bool sound_player_is_playing(const sound_player_t *player);
 extern uint8_t sound_player_get_volume(const sound_player_t *player);
 extern void sound_player_set_volume(sound_player_t *player, uint8_t volume);
+extern void sound_player_set_loop(sound_player_t *player, bool loop);
 
 // Fileplayer (from sim_audio.c)
 extern fileplayer_t *fileplayer_create(void);
@@ -294,7 +292,7 @@ static void write_reg(uc_engine *uc, int reg, uint32_t val) {
 static uint32_t read_stack_arg(uc_engine *uc, int index) {
     // Args beyond r0-r3 are on the stack: SP + index*4
     uint32_t sp = read_reg(uc, UC_ARM_REG_SP);
-    uint32_t val;
+    uint32_t val = 0;  // sys->log reads 4 words whatever it was passed: past the stack's top, 0
     uc_mem_read(uc, sp + (uint32_t)index * 4, &val, 4);
     return val;
 }
@@ -382,7 +380,7 @@ enum {
     SLOT_FS_BROWSE,
     SLOT_FS_END,
 
-    // picocalc_sys_t (11 functions)
+    // picocalc_sys_t (17 functions)
     SLOT_SYS_GET_TIME_MS = SLOT_FS_END,
     SLOT_SYS_GET_TIME_US,
     SLOT_SYS_REBOOT,
@@ -394,6 +392,12 @@ enum {
     SLOT_SYS_POLL,
     SLOT_SYS_SHOULD_EXIT,
     SLOT_SYS_SET_AUDIO_CALLBACK,
+    SLOT_SYS_GET_FIRMWARE_ID,    // API v11
+    SLOT_SYS_GET_CLOCK_KHZ,
+    SLOT_SYS_RESET_IDLE_TIMER,
+    SLOT_SYS_OPEN_FILE,          // API v12
+    SLOT_SYS_OPENED_FILE,
+    SLOT_SYS_WAS_RETURNED,
     SLOT_SYS_END,
 
     // picocalc_audio_t (6 functions)
@@ -661,30 +665,79 @@ enum {
     SLOT_ZIP_EXTRACT_ENTRY,
     SLOT_ZIP_END,
 
-    // picocalc_gamepad_t (4 functions, API v9): the table after `version`.
+    // picocalc_gamepad_t (API v9, getAxis v10): the table after `version`.
     SLOT_GAMEPAD_GET_BUTTONS = SLOT_ZIP_END,
     SLOT_GAMEPAD_GET_BUTTONS_PRESSED,
     SLOT_GAMEPAD_GET_BUTTONS_RELEASED,
     SLOT_GAMEPAD_GET_LABEL,
+    SLOT_GAMEPAD_GET_AXIS,
     SLOT_GAMEPAD_END,
 
-    SLOT_TOTAL_COUNT = SLOT_GAMEPAD_END,
+    // picocalc_gfx3d_t (API v11): the table after `gamepad`. SLOT_GFX3D_END is its `end`,
+    // so the table's own end has a longer name.
+    SLOT_GFX3D_CREATE = SLOT_GAMEPAD_END,
+    SLOT_GFX3D_DESTROY,
+    SLOT_GFX3D_SET_PROJECTION,
+    SLOT_GFX3D_SET_CAMERA,
+    SLOT_GFX3D_LOOK_AT,
+    SLOT_GFX3D_PROJECT,
+    SLOT_GFX3D_SET_FOG,
+    SLOT_GFX3D_TEX_ADD,
+    SLOT_GFX3D_TEX_SCROLL,
+    SLOT_GFX3D_IMAGE_ADD,
+    SLOT_GFX3D_SET_SKY_IMAGE,
+    SLOT_GFX3D_SET_SKY_ROWS,
+    SLOT_GFX3D_SET_SPRITE_FOG,
+    SLOT_GFX3D_SET_MIRROR,
+    SLOT_GFX3D_MESH_NEW,
+    SLOT_GFX3D_MESH_FREE,
+    SLOT_GFX3D_BEGIN,
+    SLOT_GFX3D_DRAW_MESH,
+    SLOT_GFX3D_DRAW_SPRITES,
+    SLOT_GFX3D_END,
+    SLOT_GFX3D_GET_STATS,
+    SLOT_GFX3D_DRAW_MESH_AT,  // API v13
+    SLOT_GFX3D_IMAGE_ADD_INDEXED,  // API v16
+    SLOT_GFX3D_TABLE_END,
+
+    SLOT_TOTAL_COUNT = SLOT_GFX3D_TABLE_END,
 };
 
 // =============================================================================
 // Display trampoline handlers
 // =============================================================================
 
-// When drawing trampolines (clear, drawText, etc.) write to the host back
-// buffer, this flag tells tramp_display_flush() NOT to overwrite it with the
-// emulated framebuffer (EMU_FB_BASE), which apps using getBackBuffer() write
-// to directly. Reset to 0 after each flush.
-static int s_back_buffer_dirty = 0;
+// On the device draw calls and raw writes hit one buffer. Here the draw calls
+// draw into the simulator's host back buffer (host byte order), and raw writes
+// land in the emulated framebuffer (EMU_FB_BASE, panel byte order). An app that
+// never asks for the pointer only ever has the host buffer. Once it has asked,
+// the emulated framebuffer is the truth and the two are made equal around every
+// draw (unicorn_tramp_dispatch) and before every present, so drawing and raw
+// writes compose in order and the pointer reads what was drawn. A whole-buffer
+// copy each way per draw call is slow, but only apps that mix them pay it.
+// Unlike the device, that pointer never changes and its buffer never swaps.
+static bool s_fb_exposed = false;
+static uint16_t s_fb_swapped[320 * 320];
+
+// Raw writes -> the buffer the draw calls use.
+static void fb_pull_raw(uc_engine *uc) {
+    uint16_t *back = display_get_back_buffer();
+    uc_mem_read(uc, EMU_FB_BASE, back, sizeof(s_fb_swapped));
+    for (int i = 0; i < 320 * 320; i++)
+        back[i] = (uint16_t)((back[i] >> 8) | (back[i] << 8));
+}
+
+// What the draw calls drew -> the app's pointer.
+static void fb_push_drawn(uc_engine *uc) {
+    const uint16_t *back = display_get_back_buffer();
+    for (int i = 0; i < 320 * 320; i++)
+        s_fb_swapped[i] = (uint16_t)((back[i] >> 8) | (back[i] << 8));
+    uc_mem_write(uc, EMU_FB_BASE, s_fb_swapped, sizeof(s_fb_swapped));
+}
 
 static void tramp_display_clear(uc_engine *uc) {
     uint16_t color = (uint16_t)read_reg(uc, UC_ARM_REG_R0);
     display_clear(color);
-    s_back_buffer_dirty = 1;
 }
 
 static void tramp_display_set_pixel(uc_engine *uc) {
@@ -692,7 +745,6 @@ static void tramp_display_set_pixel(uc_engine *uc) {
     int y = (int)read_reg(uc, UC_ARM_REG_R1);
     uint16_t color = (uint16_t)read_reg(uc, UC_ARM_REG_R2);
     display_set_pixel(x, y, color);
-    s_back_buffer_dirty = 1;
 }
 
 static void tramp_display_fill_rect(uc_engine *uc) {
@@ -702,7 +754,6 @@ static void tramp_display_fill_rect(uc_engine *uc) {
     int h = (int)read_reg(uc, UC_ARM_REG_R3);
     uint16_t color = (uint16_t)read_stack_arg(uc, 0);
     display_fill_rect(x, y, w, h, color);
-    s_back_buffer_dirty = 1;
 }
 
 static void tramp_display_draw_rect(uc_engine *uc) {
@@ -712,7 +763,6 @@ static void tramp_display_draw_rect(uc_engine *uc) {
     int h = (int)read_reg(uc, UC_ARM_REG_R3);
     uint16_t color = (uint16_t)read_stack_arg(uc, 0);
     display_draw_rect(x, y, w, h, color);
-    s_back_buffer_dirty = 1;
 }
 
 static void tramp_display_draw_line(uc_engine *uc) {
@@ -722,7 +772,6 @@ static void tramp_display_draw_line(uc_engine *uc) {
     int y1 = (int)read_reg(uc, UC_ARM_REG_R3);
     uint16_t color = (uint16_t)read_stack_arg(uc, 0);
     display_draw_line(x0, y0, x1, y1, color);
-    s_back_buffer_dirty = 1;
 }
 
 static void tramp_display_draw_circle(uc_engine *uc) {
@@ -731,7 +780,6 @@ static void tramp_display_draw_circle(uc_engine *uc) {
     int r  = (int)read_reg(uc, UC_ARM_REG_R2);
     uint16_t color = (uint16_t)read_reg(uc, UC_ARM_REG_R3);
     display_draw_circle(cx, cy, r, color);
-    s_back_buffer_dirty = 1;
 }
 
 static void tramp_display_fill_circle(uc_engine *uc) {
@@ -740,7 +788,6 @@ static void tramp_display_fill_circle(uc_engine *uc) {
     int r  = (int)read_reg(uc, UC_ARM_REG_R2);
     uint16_t color = (uint16_t)read_reg(uc, UC_ARM_REG_R3);
     display_fill_circle(cx, cy, r, color);
-    s_back_buffer_dirty = 1;
 }
 
 static void tramp_display_draw_text(uc_engine *uc) {
@@ -752,7 +799,6 @@ static void tramp_display_draw_text(uc_engine *uc) {
     char *text = uc_read_string(uc, text_addr);
     int result = display_draw_text(x, y, text ? text : "", fg, bg);
     write_reg(uc, UC_ARM_REG_R0, (uint32_t)result);
-    s_back_buffer_dirty = 1;
 }
 
 // --- API v6 font trampolines ---
@@ -788,46 +834,18 @@ static void tramp_display_draw_text_transparent(uc_engine *uc) {
     uint16_t fg = (uint16_t)read_reg(uc, UC_ARM_REG_R3);
     int result = display_draw_text_transparent(x, y, text ? text : "", fg);
     write_reg(uc, UC_ARM_REG_R0, (uint32_t)result);
-    s_back_buffer_dirty = 1;
-}
-
-// Native ARM apps write big-endian RGB565 (matching the ST7365P display).
-// The simulator's SDL2 expects host-byte-order (little-endian on x86/ARM64).
-// Byte-swap after copying from emulated memory to host back buffer.
-static void byteswap_rgb565(uint16_t *buf, int count) {
-    for (int i = 0; i < count; i++) {
-        uint16_t p = buf[i];
-        buf[i] = (p >> 8) | (p << 8);
-    }
 }
 
 static int s_flush_count = 0;
 
 static void tramp_display_flush(uc_engine *uc) {
-    (void)uc;
     s_flush_count++;
     if (s_flush_count <= 5 || (s_flush_count % 100) == 0) {
-        printf("[UNICORN] display_flush #%d (dirty=%d)\n", s_flush_count, s_back_buffer_dirty);
+        printf("[UNICORN] display_flush #%d\n", s_flush_count);
         fflush(stdout);
     }
-    if (!s_back_buffer_dirty) {
-        // Copy the emulated framebuffer into the simulator's back buffer,
-        // then present via the normal display_flush() path.
-        uint16_t *back = display_get_back_buffer();
-        uc_mem_read(uc, EMU_FB_BASE, back, 320 * 320 * sizeof(uint16_t));
-        if (s_flush_count <= 5 || (s_flush_count % 500) == 0) {
-            // Debug: show raw values BEFORE byteswap
-            fprintf(stderr, "[UNICORN] pre-swap: [%04x %04x %04x %04x] center=%04x\n",
-                    back[0], back[1], back[2], back[3], back[160*320+160]);
-        }
-        byteswap_rgb565(back, 320 * 320);
-        if (s_flush_count <= 5 || (s_flush_count % 500) == 0) {
-            fprintf(stderr, "[UNICORN] post-swap: [%04x %04x %04x %04x] center=%04x\n",
-                    back[0], back[1], back[2], back[3], back[160*320+160]);
-        }
-    }
-    s_back_buffer_dirty = 0;
-
+    if (s_fb_exposed)
+        fb_pull_raw(uc);
     os_overlay_draw(OS_PRESENT_FLUSH, 0, 319);  // toast, Show FPS (as main.c)
     display_flush();
 }
@@ -867,37 +885,32 @@ static void tramp_display_draw_image_nn(uc_engine *uc) {
     // Same clip-once blitter as the firmware (display_clip.h).
     display_draw_image_nn(x, y, buf, src_w, src_h, scale);
     free(buf);
-    s_back_buffer_dirty = 1;  // Tell flush() not to overwrite from EMU_FB_BASE
 }
 
+// Both partial presents show the whole buffer here, so the overlay is drawn as
+// for flush() (each call counts as one frame: no flushRows sweep detection).
 static void tramp_display_flush_rows(uc_engine *uc) {
-    // flushRows(y0, y1) — copy relevant rows from emulated FB, then flush
-    uint32_t y0 = read_reg(uc, UC_ARM_REG_R0);
-    uint32_t y1 = read_reg(uc, UC_ARM_REG_R1);
-    if (y0 > 320) y0 = 0;
-    if (y1 > 320) y1 = 320;
-    uint16_t *back = display_get_back_buffer();
-    uint32_t offset = y0 * 320 * sizeof(uint16_t);
-    uint32_t len = (y1 - y0) * 320 * sizeof(uint16_t);
-    uc_mem_read(uc, EMU_FB_BASE + offset, back + y0 * 320, len);
-    byteswap_rgb565(back + y0 * 320, (y1 - y0) * 320);
-    // This path presents the whole buffer, so the overlay is drawn as for
-    // flush() (each call counts as one frame: no flushRows sweep detection).
+    if (s_fb_exposed)
+        fb_pull_raw(uc);
+    os_overlay_draw(OS_PRESENT_FLUSH, 0, 319);
+    uint16_t *drawn = display_get_back_buffer();
+    display_flush();
+    // flushRows does not swap on the device: the app goes on drawing what it drew.
+    memcpy(display_get_back_buffer(), drawn, sizeof(s_fb_swapped));
+}
+
+static void tramp_display_flush_region(uc_engine *uc) {
+    if (s_fb_exposed)
+        fb_pull_raw(uc);
     os_overlay_draw(OS_PRESENT_FLUSH, 0, 319);
     display_flush();
 }
 
-static void tramp_display_flush_region(uc_engine *uc) {
-    // flushRegion — copy entire emulated FB, then flush
-    uint16_t *back = display_get_back_buffer();
-    uc_mem_read(uc, EMU_FB_BASE, back, 320 * 320 * sizeof(uint16_t));
-    byteswap_rgb565(back, 320 * 320);
-    os_overlay_draw(OS_PRESENT_FLUSH, 0, 319);  // whole buffer, as above
-    display_flush();
-}
-
 static void tramp_display_get_back_buffer(uc_engine *uc) {
-    // Return the emulated framebuffer address
+    if (!s_fb_exposed) {
+        s_fb_exposed = true;
+        fb_push_drawn(uc);  // the frame so far, as the pointer shows it on the device
+    }
     write_reg(uc, UC_ARM_REG_R0, EMU_FB_BASE);
 }
 
@@ -915,7 +928,6 @@ static void tramp_display_fill_vline(uc_engine *uc) {
     int y1 = (int)read_reg(uc, UC_ARM_REG_R2);
     uint16_t color = (uint16_t)read_reg(uc, UC_ARM_REG_R3);
     display_fill_vline(x, y0, y1, color);
-    s_back_buffer_dirty = 1;
 }
 
 static void tramp_display_fill_hline(uc_engine *uc) {
@@ -924,7 +936,6 @@ static void tramp_display_fill_hline(uc_engine *uc) {
     int x1 = (int)read_reg(uc, UC_ARM_REG_R2);
     uint16_t color = (uint16_t)read_reg(uc, UC_ARM_REG_R3);
     display_fill_hline(y, x0, x1, color);
-    s_back_buffer_dirty = 1;
 }
 
 static void tramp_display_fill_triangle(uc_engine *uc) {
@@ -936,7 +947,6 @@ static void tramp_display_fill_triangle(uc_engine *uc) {
     int y2 = (int)read_stack_arg(uc, 1);
     uint16_t color = (uint16_t)read_stack_arg(uc, 2);
     display_fill_triangle(x0, y0, x1, y1, x2, y2, color);
-    s_back_buffer_dirty = 1;
 }
 
 static void tramp_display_draw_textured_column(uc_engine *uc) {
@@ -957,7 +967,6 @@ static void tramp_display_draw_textured_column(uc_engine *uc) {
     uc_mem_read(uc, tex_addr, buf, (size_t)pixels * 2);
     display_draw_textured_column(x, y0, y1, buf, tex_w, tex_h, tex_x, tex_y0, tex_y1);
     free(buf);
-    s_back_buffer_dirty = 1;
 }
 
 static void tramp_display_fill_vline_gradient(uc_engine *uc) {
@@ -967,7 +976,6 @@ static void tramp_display_fill_vline_gradient(uc_engine *uc) {
     uint16_t color_top = (uint16_t)read_reg(uc, UC_ARM_REG_R3);
     uint16_t color_bottom = (uint16_t)read_stack_arg(uc, 0);
     display_fill_vline_gradient(x, y0, y1, color_top, color_bottom);
-    s_back_buffer_dirty = 1;
 }
 
 static void tramp_display_set_clip_rect(uc_engine *uc) {
@@ -1026,7 +1034,6 @@ static void tramp_display_draw_plane(uc_engine *uc) {
     uc_mem_read(uc, tex_addr, buf, (size_t)pixels * 2);
     display_draw_plane(buf, tex_w, tex_h, cam_x, cam_y, cam_z, angle, horizon_y, scale);
     free(buf);
-    s_back_buffer_dirty = 1;
 }
 
 // =============================================================================
@@ -1095,6 +1102,15 @@ static void tramp_gamepad_get_label(uc_engine *uc) {
     int slot = (int)read_reg(uc, UC_ARM_REG_R1);
     const char *label = gamepad_get_label(pad, slot);
     write_reg(uc, UC_ARM_REG_R0, label ? label_addr(uc, label) : 0);
+}
+
+// Native apps use the base AAPCS (no -mfloat-abi=hard): a float comes back in
+// r0, as its bits.
+static void tramp_gamepad_get_axis(uc_engine *uc) {
+    float v = kbd_get_pad_axis((int)read_reg(uc, UC_ARM_REG_R0));
+    uint32_t bits;
+    memcpy(&bits, &v, 4);
+    write_reg(uc, UC_ARM_REG_R0, bits);
 }
 
 // =============================================================================
@@ -1451,6 +1467,45 @@ static void tramp_sys_get_battery(uc_engine *uc) {
 
 static void tramp_sys_is_usb_powered(uc_engine *uc) {
     write_reg(uc, UC_ARM_REG_R0, 1);  // Always USB in simulator
+}
+
+// A permanent string, as the device's in flash: label_addr writes it once per launch.
+static void tramp_sys_get_firmware_id(uc_engine *uc) {
+    write_reg(uc, UC_ARM_REG_R0, label_addr(uc, firmware_id()));
+}
+
+static void tramp_sys_get_clock_khz(uc_engine *uc) {
+    write_reg(uc, UC_ARM_REG_R0, sim_native_clock_khz());
+}
+
+static void tramp_sys_reset_idle_timer(uc_engine *uc) {
+    (void)uc;
+    idle_dim_note_activity();
+}
+
+// API v12. openFile: the guest's path string, file_open_request's status back
+// (and the exit request on 0, in sim_native_open_file).
+static void tramp_sys_open_file(uc_engine *uc) {
+    char *path = uc_read_string(uc, read_reg(uc, UC_ARM_REG_R0));
+    uint32_t flags = read_reg(uc, UC_ARM_REG_R1);
+    write_reg(uc, UC_ARM_REG_R0, (uint32_t)sim_native_open_file(path, flags));
+}
+
+// The identity's string, copied once per launch into guest memory just past
+// the label area (the arena wraps, so it could be overwritten under the app).
+static uint32_t s_opened_emu, s_opened_area;
+static void tramp_sys_opened_file(uc_engine *uc) {
+    const char *f = sim_native_opened_file();
+    if (!f) { write_reg(uc, UC_ARM_REG_R0, 0); return; }
+    if (!s_opened_emu) {
+        s_opened_emu = s_opened_area;
+        uc_mem_write(uc, s_opened_emu, f, strlen(f) + 1);
+    }
+    write_reg(uc, UC_ARM_REG_R0, s_opened_emu);
+}
+
+static void tramp_sys_was_returned(uc_engine *uc) {
+    write_reg(uc, UC_ARM_REG_R0, sim_native_was_returned() ? 1 : 0);
 }
 
 // ── Native-app system-menu items ────────────────────────────────────────
@@ -1967,7 +2022,8 @@ static void tramp_http_get(uc_engine *uc) {
     http_conn_t *c = handle_unwrap(handle);
     char *path = uc_read_string(uc, path_addr);
     char *hdrs = hdrs_addr ? uc_read_string(uc, hdrs_addr) : NULL;
-    if (c && path) http_get(c, path, hdrs);
+    // As http_get_w (src/main.c): a request that cannot start finishes, failed.
+    if (c && path && !http_get(c, path, hdrs)) http_fail_unstarted(c);
 }
 
 static void tramp_http_post(uc_engine *uc) {
@@ -1987,7 +2043,7 @@ static void tramp_http_post(uc_engine *uc) {
             body[body_len] = '\0';
         }
     }
-    if (c && path) http_post(c, path, hdrs, body, body_len);
+    if (c && path && !http_post(c, path, hdrs, body, body_len)) http_fail_unstarted(c);
     free(body);
 }
 
@@ -2063,14 +2119,14 @@ static void tramp_http_set_connect_timeout(uc_engine *uc) {
     uint32_t handle = read_reg(uc, UC_ARM_REG_R0);
     int seconds = (int)read_reg(uc, UC_ARM_REG_R1);
     http_conn_t *c = handle_unwrap(handle);
-    if (c) c->connect_timeout_ms = seconds * 1000;
+    if (c) c->connect_timeout_ms = seconds > 0 ? (uint32_t)seconds * 1000u : 0;
 }
 
 static void tramp_http_set_read_timeout(uc_engine *uc) {
     uint32_t handle = read_reg(uc, UC_ARM_REG_R0);
     int seconds = (int)read_reg(uc, UC_ARM_REG_R1);
     http_conn_t *c = handle_unwrap(handle);
-    if (c) c->read_timeout_ms = seconds * 1000;
+    if (c) c->read_timeout_ms = seconds > 0 ? (uint32_t)seconds * 1000u : 0;
 }
 
 static void tramp_http_set_read_buffer_size(uc_engine *uc) {
@@ -2163,8 +2219,10 @@ static void tramp_snd_player_set_volume(uc_engine *uc) {
 }
 
 static void tramp_snd_player_set_loop(uc_engine *uc) {
-    // The sound_player doesn't have a direct set_loop, but repeat_count=0 with play means loop
-    (void)uc;
+    uint32_t handle = read_reg(uc, UC_ARM_REG_R0);
+    bool loop = read_reg(uc, UC_ARM_REG_R1) != 0;
+    sound_player_t *p = handle_unwrap(handle);
+    if (p) sound_player_set_loop(p, loop);
 }
 
 static void tramp_snd_player_free(uc_engine *uc) {
@@ -3044,6 +3102,276 @@ static void tramp_zip_extract_entry(uc_engine *uc) {
 }
 
 // =============================================================================
+// gfx3d trampoline handlers (API v11)
+// =============================================================================
+// Contexts and meshes cross as handle_wrap's small integers. Arrays are copied out of
+// emulated memory for the call, as the renderer keeps nothing of them but its own copies.
+// Native apps use the base AAPCS: floats come in core registers and on the stack, as bits.
+
+static bool guest_read(uc_engine *uc, uint32_t addr, void *out, size_t bytes) {
+    return uc_mem_read(uc, addr, out, bytes) == UC_ERR_OK;
+}
+
+static bool reg_bool(uc_engine *uc, int reg) {
+    return (read_reg(uc, reg) & 0xFFu) != 0;
+}
+
+static float reg_float(uc_engine *uc, int reg) {
+    return u32_as_float(read_reg(uc, reg));
+}
+
+static void tramp_gfx3d_create(uc_engine *uc) {
+    pc3d_t g = g_gfx3d_api.create((int)read_reg(uc, UC_ARM_REG_R0));
+    write_reg(uc, UC_ARM_REG_R0, wrap_tracked(NATIVE_RES_GFX3D, g));
+}
+
+static void tramp_gfx3d_destroy(uc_engine *uc) {
+    drop_tracked(NATIVE_RES_GFX3D, read_reg(uc, UC_ARM_REG_R0));
+}
+
+static void tramp_gfx3d_set_projection(uc_engine *uc) {
+    pc3d_t g = handle_unwrap(read_reg(uc, UC_ARM_REG_R0));
+    bool ok = g && g_gfx3d_api.setProjection(g, reg_float(uc, UC_ARM_REG_R1),
+                                             reg_float(uc, UC_ARM_REG_R2),
+                                             reg_float(uc, UC_ARM_REG_R3));
+    write_reg(uc, UC_ARM_REG_R0, ok);
+}
+
+static void tramp_gfx3d_set_camera(uc_engine *uc) {
+    pc3d_t g = handle_unwrap(read_reg(uc, UC_ARM_REG_R0));
+    float pos[3];
+    if (g && guest_read(uc, read_reg(uc, UC_ARM_REG_R1), pos, sizeof pos))
+        g_gfx3d_api.setCamera(g, pos, reg_float(uc, UC_ARM_REG_R2), reg_float(uc, UC_ARM_REG_R3),
+                              u32_as_float(read_stack_arg(uc, 0)));
+}
+
+static void tramp_gfx3d_look_at(uc_engine *uc) {
+    pc3d_t g = handle_unwrap(read_reg(uc, UC_ARM_REG_R0));
+    float eye[3], target[3], up[3];
+    bool ok = g && guest_read(uc, read_reg(uc, UC_ARM_REG_R1), eye, sizeof eye) &&
+              guest_read(uc, read_reg(uc, UC_ARM_REG_R2), target, sizeof target) &&
+              guest_read(uc, read_reg(uc, UC_ARM_REG_R3), up, sizeof up) &&
+              g_gfx3d_api.lookAt(g, eye, target, up);
+    write_reg(uc, UC_ARM_REG_R0, ok);
+}
+
+static void tramp_gfx3d_project(uc_engine *uc) {
+    pc3d_t g = handle_unwrap(read_reg(uc, UC_ARM_REG_R0));
+    uint32_t psx = read_reg(uc, UC_ARM_REG_R2), psy = read_reg(uc, UC_ARM_REG_R3);
+    uint32_t pdepth = read_stack_arg(uc, 0);
+    float p[3], sx, sy, depth;
+    bool ok = g && guest_read(uc, read_reg(uc, UC_ARM_REG_R1), p, sizeof p) &&
+              g_gfx3d_api.project(g, p, &sx, &sy, &depth);
+    if (ok) {
+        uc_mem_write(uc, psx, &sx, 4);
+        uc_mem_write(uc, psy, &sy, 4);
+        uc_mem_write(uc, pdepth, &depth, 4);
+    }
+    write_reg(uc, UC_ARM_REG_R0, ok);
+}
+
+static void tramp_gfx3d_set_fog(uc_engine *uc) {
+    pc3d_t g = handle_unwrap(read_reg(uc, UC_ARM_REG_R0));
+    if (g)
+        g_gfx3d_api.setFog(g, reg_bool(uc, UC_ARM_REG_R1), reg_float(uc, UC_ARM_REG_R2),
+                           reg_float(uc, UC_ARM_REG_R3), (uint16_t)read_stack_arg(uc, 0));
+}
+
+static void tramp_gfx3d_tex_add(uc_engine *uc) {
+    pc3d_t g = handle_unwrap(read_reg(uc, UC_ARM_REG_R0));
+    int lg_w = (int)read_reg(uc, UC_ARM_REG_R1), lg_h = (int)read_reg(uc, UC_ARM_REG_R2);
+    int nmips = (int)read_reg(uc, UC_ARM_REG_R3);
+    uint32_t pixels = read_stack_arg(uc, 0);
+    int slot = -1;
+    // Only what it takes to size the copy: the rest of the rules are gfx3d_tex_add's.
+    if (g && pixels && lg_w >= 0 && lg_w <= 10 && lg_h >= 0 && lg_h <= 10 && nmips >= 1 &&
+        nmips - 1 <= (lg_w < lg_h ? lg_w : lg_h)) {
+        size_t n = 0;
+        for (int k = 0; k < nmips; k++) n += (size_t)1u << (lg_w - k + lg_h - k);
+        uint16_t *px = malloc(n * sizeof *px);
+        if (px && guest_read(uc, pixels, px, n * sizeof *px))
+            slot = g_gfx3d_api.texAdd(g, lg_w, lg_h, nmips, px);
+        free(px);
+    }
+    write_reg(uc, UC_ARM_REG_R0, (uint32_t)slot);
+}
+
+static void tramp_gfx3d_tex_scroll(uc_engine *uc) {
+    pc3d_t g = handle_unwrap(read_reg(uc, UC_ARM_REG_R0));
+    if (g)
+        g_gfx3d_api.texScroll(g, (int)read_reg(uc, UC_ARM_REG_R1), reg_float(uc, UC_ARM_REG_R2),
+                              reg_float(uc, UC_ARM_REG_R3));
+}
+
+static void tramp_gfx3d_image_add(uc_engine *uc) {
+    pc3d_t g = handle_unwrap(read_reg(uc, UC_ARM_REG_R0));
+    int w = (int)read_reg(uc, UC_ARM_REG_R1), h = (int)read_reg(uc, UC_ARM_REG_R2);
+    uint16_t key = (uint16_t)read_reg(uc, UC_ARM_REG_R3);
+    uint32_t pixels = read_stack_arg(uc, 0);
+    int slot = -1;
+    if (g && pixels && w >= 1 && w <= 1024 && h >= 1 && h <= 1024) {
+        const size_t n = (size_t)w * (size_t)h;
+        uint16_t *px = malloc(n * sizeof *px);
+        if (px && guest_read(uc, pixels, px, n * sizeof *px))
+            slot = g_gfx3d_api.imageAdd(g, w, h, key, px);
+        free(px);
+    }
+    write_reg(uc, UC_ARM_REG_R0, (uint32_t)slot);
+}
+
+// The indices and the palette copied in, as far as their sizes go: the rest of the rules (an
+// index past the palette among them) are gfx3d_image_add_indexed's.
+static void tramp_gfx3d_image_add_indexed(uc_engine *uc) {
+    pc3d_t g = handle_unwrap(read_reg(uc, UC_ARM_REG_R0));
+    int w = (int)read_reg(uc, UC_ARM_REG_R1), h = (int)read_reg(uc, UC_ARM_REG_R2);
+    uint16_t key = (uint16_t)read_reg(uc, UC_ARM_REG_R3);
+    uint32_t idx = read_stack_arg(uc, 0), pal = read_stack_arg(uc, 1);
+    int ncol = (int)read_stack_arg(uc, 2);
+    int slot = -1;
+    if (g && idx && pal && w >= 1 && w <= 1024 && h >= 1 && h <= 1024 && ncol >= 1 &&
+        ncol <= 256) {
+        const size_t n = (size_t)w * (size_t)h;
+        uint8_t *ix = malloc(n);
+        uint16_t colours[256];
+        if (ix && guest_read(uc, idx, ix, n) &&
+            guest_read(uc, pal, colours, (size_t)ncol * sizeof colours[0]))
+            slot = g_gfx3d_api.imageAddIndexed(g, w, h, key, ix, colours, ncol);
+        free(ix);
+    }
+    write_reg(uc, UC_ARM_REG_R0, (uint32_t)slot);
+}
+
+static void tramp_gfx3d_set_sky_image(uc_engine *uc) {
+    pc3d_t g = handle_unwrap(read_reg(uc, UC_ARM_REG_R0));
+    bool ok = g && g_gfx3d_api.setSkyImage(g, (int)read_reg(uc, UC_ARM_REG_R1),
+                                           (int)read_reg(uc, UC_ARM_REG_R2));
+    write_reg(uc, UC_ARM_REG_R0, ok);
+}
+
+static void tramp_gfx3d_set_sky_rows(uc_engine *uc) {
+    pc3d_t g = handle_unwrap(read_reg(uc, UC_ARM_REG_R0));
+    if (g)
+        g_gfx3d_api.setSkyRows(g, (int)read_reg(uc, UC_ARM_REG_R1),
+                               (int)read_reg(uc, UC_ARM_REG_R2));
+}
+
+static void tramp_gfx3d_set_sprite_fog(uc_engine *uc) {
+    pc3d_t g = handle_unwrap(read_reg(uc, UC_ARM_REG_R0));
+    if (g) g_gfx3d_api.setSpriteFog(g, reg_bool(uc, UC_ARM_REG_R1));
+}
+
+static void tramp_gfx3d_set_mirror(uc_engine *uc) {
+    pc3d_t g = handle_unwrap(read_reg(uc, UC_ARM_REG_R0));
+    if (g) g_gfx3d_api.setMirror(g, reg_bool(uc, UC_ARM_REG_R1), reg_float(uc, UC_ARM_REG_R2));
+}
+
+// pc3d_mesh_desc_t as the guest lays it out: two ints and six 32-bit pointers.
+typedef struct {
+    int32_t nverts, ntris;
+    uint32_t xyz, uv, color, idx, tex, flags;
+} guest_mesh_desc_t;
+
+static void tramp_gfx3d_mesh_new(uc_engine *uc) {
+    uint32_t addr = read_reg(uc, UC_ARM_REG_R0);
+    guest_mesh_desc_t gd;
+    pc3dmesh_t m = NULL;
+    // A NULL array is refused here, as gfx3d_tmesh_new would, flags excepted, as there it
+    // means none. A count out of range would never fit: nothing is read for it.
+    if (addr && guest_read(uc, addr, &gd, sizeof gd) && gd.nverts >= 1 &&
+        gd.nverts <= GFX3D_MAX_VERTS && gd.ntris >= 1 && gd.ntris <= GFX3D_MAX_TRIS) {
+        const size_t nv = (size_t)gd.nverts, nt = (size_t)gd.ntris;
+        float *xyz = malloc(3 * nv * sizeof *xyz), *uv = malloc(2 * nv * sizeof *uv);
+        uint16_t *color = malloc(nv * sizeof *color), *idx = malloc(3 * nt * sizeof *idx);
+        uint8_t *tex = malloc(nt), *flags = malloc(nt);
+        if (xyz && uv && color && idx && tex && flags && gd.xyz && gd.uv && gd.color && gd.idx &&
+            gd.tex && guest_read(uc, gd.xyz, xyz, 3 * nv * sizeof *xyz) &&
+            guest_read(uc, gd.uv, uv, 2 * nv * sizeof *uv) &&
+            guest_read(uc, gd.color, color, nv * sizeof *color) &&
+            guest_read(uc, gd.idx, idx, 3 * nt * sizeof *idx) && guest_read(uc, gd.tex, tex, nt) &&
+            (!gd.flags || guest_read(uc, gd.flags, flags, nt))) {
+            const pc3d_mesh_desc_t d = {gd.nverts, gd.ntris, xyz, uv, color, idx, tex,
+                                        gd.flags ? flags : NULL};
+            m = g_gfx3d_api.meshNew(&d);
+        }
+        free(xyz);
+        free(uv);
+        free(color);
+        free(idx);
+        free(tex);
+        free(flags);
+    }
+    write_reg(uc, UC_ARM_REG_R0, wrap_tracked(NATIVE_RES_GFX3D_MESH, m));
+}
+
+static void tramp_gfx3d_mesh_free(uc_engine *uc) {
+    drop_tracked(NATIVE_RES_GFX3D_MESH, read_reg(uc, UC_ARM_REG_R0));
+}
+
+static void tramp_gfx3d_begin(uc_engine *uc) {
+    pc3d_t g = handle_unwrap(read_reg(uc, UC_ARM_REG_R0));
+    if (g)
+        g_gfx3d_api.begin(g, reg_bool(uc, UC_ARM_REG_R1), (uint16_t)read_reg(uc, UC_ARM_REG_R2));
+}
+
+static void tramp_gfx3d_draw_mesh(uc_engine *uc) {
+    pc3d_t g = handle_unwrap(read_reg(uc, UC_ARM_REG_R0));
+    pc3dmesh_t m = handle_unwrap(read_reg(uc, UC_ARM_REG_R1));
+    uint32_t prot = read_reg(uc, UC_ARM_REG_R2);
+    float rot[9], pos[3];
+    if (g && m && (!prot || guest_read(uc, prot, rot, sizeof rot)) &&
+        guest_read(uc, read_reg(uc, UC_ARM_REG_R3), pos, sizeof pos))
+        g_gfx3d_api.drawMesh(g, m, prot ? rot : NULL, pos, u32_as_float(read_stack_arg(uc, 0)),
+                             u32_as_float(read_stack_arg(uc, 1)));
+}
+
+static void tramp_gfx3d_draw_mesh_at(uc_engine *uc) {
+    pc3d_t g = handle_unwrap(read_reg(uc, UC_ARM_REG_R0));
+    pc3dmesh_t m = handle_unwrap(read_reg(uc, UC_ARM_REG_R1));
+    uint32_t prot = read_reg(uc, UC_ARM_REG_R2);
+    float rot[9], pos[3];
+    if (g && m && (!prot || guest_read(uc, prot, rot, sizeof rot)) &&
+        guest_read(uc, read_reg(uc, UC_ARM_REG_R3), pos, sizeof pos))
+        g_gfx3d_api.drawMeshAt(g, m, prot ? rot : NULL, pos, u32_as_float(read_stack_arg(uc, 0)),
+                               u32_as_float(read_stack_arg(uc, 1)));
+}
+
+// A piece at a time, however many the app says it has: filing them in pieces files the same
+// sprites in the same order.
+static void tramp_gfx3d_draw_sprites(uc_engine *uc) {
+    pc3d_t g = handle_unwrap(read_reg(uc, UC_ARM_REG_R0));
+    uint32_t s = read_reg(uc, UC_ARM_REG_R1);
+    int n = (int)read_reg(uc, UC_ARM_REG_R2);
+    float bias = reg_float(uc, UC_ARM_REG_R3);
+    int filed = 0;
+    if (g && s) {
+        pc3d_sprite_t piece[256];
+        while (n > 0) {
+            const int k = n < 256 ? n : 256;
+            if (!guest_read(uc, s, piece, (size_t)k * sizeof piece[0])) break;
+            filed += g_gfx3d_api.drawSprites(g, piece, k, bias);
+            s += (uint32_t)k * sizeof piece[0];
+            n -= k;
+        }
+    }
+    write_reg(uc, UC_ARM_REG_R0, (uint32_t)filed);
+}
+
+static void tramp_gfx3d_end(uc_engine *uc) {
+    pc3d_t g = handle_unwrap(read_reg(uc, UC_ARM_REG_R0));
+    if (g) g_gfx3d_api.end(g);
+}
+
+static void tramp_gfx3d_get_stats(uc_engine *uc) {
+    pc3d_t g = handle_unwrap(read_reg(uc, UC_ARM_REG_R0));
+    uint32_t out = read_reg(uc, UC_ARM_REG_R1);
+    if (g && out) {
+        pc3d_stats_t st;
+        g_gfx3d_api.getStats(g, &st);
+        uc_mem_write(uc, out, &st, sizeof st);
+    }
+}
+
+// =============================================================================
 // Dispatch table
 // =============================================================================
 
@@ -3054,6 +3382,7 @@ static tramp_handler_t s_dispatch[SLOT_TOTAL_COUNT];
 void unicorn_tramp_init(uc_engine *uc) {
     (void)uc;
     memset(s_dispatch, 0, sizeof(s_dispatch));
+    s_fb_exposed = false;  // a new emulated framebuffer, nothing handed out yet
 
     // Reset the shouldExit() latch (sim_native_api.c) for the new app run. It
     // is a process-lifetime static that shouldExit() clears on read; an app
@@ -3153,6 +3482,12 @@ void unicorn_tramp_init(uc_engine *uc) {
     s_dispatch[SLOT_SYS_POLL]              = tramp_sys_poll;
     s_dispatch[SLOT_SYS_SHOULD_EXIT]       = tramp_sys_should_exit;
     s_dispatch[SLOT_SYS_SET_AUDIO_CALLBACK]= tramp_sys_set_audio_callback;
+    s_dispatch[SLOT_SYS_GET_FIRMWARE_ID]   = tramp_sys_get_firmware_id;
+    s_dispatch[SLOT_SYS_GET_CLOCK_KHZ]     = tramp_sys_get_clock_khz;
+    s_dispatch[SLOT_SYS_RESET_IDLE_TIMER]  = tramp_sys_reset_idle_timer;
+    s_dispatch[SLOT_SYS_OPEN_FILE]         = tramp_sys_open_file;
+    s_dispatch[SLOT_SYS_OPENED_FILE]       = tramp_sys_opened_file;
+    s_dispatch[SLOT_SYS_WAS_RETURNED]      = tramp_sys_was_returned;
 
     // Audio
     s_dispatch[SLOT_AUDIO_PLAY_TONE]    = tramp_audio_play_tone;
@@ -3407,6 +3742,63 @@ void unicorn_tramp_init(uc_engine *uc) {
     s_dispatch[SLOT_GAMEPAD_GET_BUTTONS_PRESSED]  = tramp_gamepad_get_buttons_pressed;
     s_dispatch[SLOT_GAMEPAD_GET_BUTTONS_RELEASED] = tramp_gamepad_get_buttons_released;
     s_dispatch[SLOT_GAMEPAD_GET_LABEL]            = tramp_gamepad_get_label;
+    s_dispatch[SLOT_GAMEPAD_GET_AXIS]             = tramp_gamepad_get_axis;
+
+    s_dispatch[SLOT_GFX3D_CREATE]         = tramp_gfx3d_create;
+    s_dispatch[SLOT_GFX3D_DESTROY]        = tramp_gfx3d_destroy;
+    s_dispatch[SLOT_GFX3D_SET_PROJECTION] = tramp_gfx3d_set_projection;
+    s_dispatch[SLOT_GFX3D_SET_CAMERA]     = tramp_gfx3d_set_camera;
+    s_dispatch[SLOT_GFX3D_LOOK_AT]        = tramp_gfx3d_look_at;
+    s_dispatch[SLOT_GFX3D_PROJECT]        = tramp_gfx3d_project;
+    s_dispatch[SLOT_GFX3D_SET_FOG]        = tramp_gfx3d_set_fog;
+    s_dispatch[SLOT_GFX3D_TEX_ADD]        = tramp_gfx3d_tex_add;
+    s_dispatch[SLOT_GFX3D_TEX_SCROLL]     = tramp_gfx3d_tex_scroll;
+    s_dispatch[SLOT_GFX3D_IMAGE_ADD]      = tramp_gfx3d_image_add;
+    s_dispatch[SLOT_GFX3D_SET_SKY_IMAGE]  = tramp_gfx3d_set_sky_image;
+    s_dispatch[SLOT_GFX3D_SET_SKY_ROWS]   = tramp_gfx3d_set_sky_rows;
+    s_dispatch[SLOT_GFX3D_SET_SPRITE_FOG] = tramp_gfx3d_set_sprite_fog;
+    s_dispatch[SLOT_GFX3D_SET_MIRROR]     = tramp_gfx3d_set_mirror;
+    s_dispatch[SLOT_GFX3D_MESH_NEW]       = tramp_gfx3d_mesh_new;
+    s_dispatch[SLOT_GFX3D_MESH_FREE]      = tramp_gfx3d_mesh_free;
+    s_dispatch[SLOT_GFX3D_BEGIN]          = tramp_gfx3d_begin;
+    s_dispatch[SLOT_GFX3D_DRAW_MESH]      = tramp_gfx3d_draw_mesh;
+    s_dispatch[SLOT_GFX3D_DRAW_SPRITES]   = tramp_gfx3d_draw_sprites;
+    s_dispatch[SLOT_GFX3D_END]            = tramp_gfx3d_end;
+    s_dispatch[SLOT_GFX3D_GET_STATS]      = tramp_gfx3d_get_stats;
+    s_dispatch[SLOT_GFX3D_DRAW_MESH_AT]   = tramp_gfx3d_draw_mesh_at;
+    s_dispatch[SLOT_GFX3D_IMAGE_ADD_INDEXED] = tramp_gfx3d_image_add_indexed;
+}
+
+// The API calls that put pixels in the back buffer.
+static bool slot_draws(uint32_t slot) {
+    switch (slot) {
+    case SLOT_DISPLAY_CLEAR:
+    case SLOT_DISPLAY_SET_PIXEL:
+    case SLOT_DISPLAY_FILL_RECT:
+    case SLOT_DISPLAY_DRAW_RECT:
+    case SLOT_DISPLAY_DRAW_LINE:
+    case SLOT_DISPLAY_DRAW_CIRCLE:
+    case SLOT_DISPLAY_FILL_CIRCLE:
+    case SLOT_DISPLAY_DRAW_TEXT:
+    case SLOT_DISPLAY_DRAW_IMAGE_NN:
+    case SLOT_DISPLAY_FILL_VLINE:
+    case SLOT_DISPLAY_DRAW_TEXTURED_COLUMN:
+    case SLOT_DISPLAY_FILL_VLINE_GRADIENT:
+    case SLOT_DISPLAY_FILL_HLINE:
+    case SLOT_DISPLAY_FILL_TRIANGLE:
+    case SLOT_DISPLAY_DRAW_PLANE:
+    case SLOT_DISPLAY_DRAW_TEXT_TRANSPARENT:
+    case SLOT_PERF_DRAW_FPS:
+    case SLOT_TERM_RENDER:
+    case SLOT_TERM_RENDER_DIRTY:
+    case SLOT_GFX_DRAW:
+    case SLOT_GFX_DRAW_REGION:
+    case SLOT_GFX_DRAW_SCALED:
+    case SLOT_GFX3D_END:  // the fill and every triangle land at its end, none before
+        return true;
+    default:
+        return false;
+    }
 }
 
 void unicorn_tramp_dispatch(uc_engine *uc, uint32_t slot) {
@@ -3415,11 +3807,16 @@ void unicorn_tramp_dispatch(uc_engine *uc, uint32_t slot) {
         write_reg(uc, UC_ARM_REG_R0, 0);
         return;
     }
+    bool sync = s_fb_exposed && slot_draws(slot);
+    if (sync)
+        fb_pull_raw(uc);
     if (s_dispatch[slot]) {
         s_dispatch[slot](uc);
     } else {
         tramp_stub(uc, slot);
     }
+    if (sync)
+        fb_push_drawn(uc);
 }
 
 uint32_t unicorn_tramp_get_slot_count(void) {
@@ -3450,8 +3847,8 @@ static uint32_t write_func_table(uc_engine *uc, uint32_t base_addr,
 void unicorn_build_api_struct(uc_engine *uc, uint32_t api_base, uint32_t tramp_base) {
     // Layout: PicoCalcAPI struct at api_base, followed by sub-tables
     // PicoCalcAPI has 19 pointer fields, 1 uint32_t (version), then the
-    // pointers added after it (gamepad)
-    uint32_t api_struct_size = 21 * 4;  // 19 pointers + version + gamepad
+    // pointers added after it (gamepad, gfx3d)
+    uint32_t api_struct_size = 22 * 4;  // 19 pointers + version + gamepad + gfx3d
 
     // Sub-tables start after the main struct
     uint32_t sub_base = api_base + api_struct_size;
@@ -3474,7 +3871,7 @@ void unicorn_build_api_struct(uc_engine *uc, uint32_t api_base, uint32_t tramp_b
     uint32_t fs_count = SLOT_FS_END - SLOT_FS_OPEN;
     sub_base = write_func_table(uc, sub_base, tramp_base, SLOT_FS_OPEN, fs_count);
 
-    // picocalc_sys_t (11 function pointers)
+    // picocalc_sys_t (17 function pointers)
     uint32_t sys_addr = sub_base;
     uint32_t sys_count = SLOT_SYS_END - SLOT_SYS_GET_TIME_MS;
     sub_base = write_func_table(uc, sub_base, tramp_base, SLOT_SYS_GET_TIME_MS, sys_count);
@@ -3554,16 +3951,23 @@ void unicorn_build_api_struct(uc_engine *uc, uint32_t api_base, uint32_t tramp_b
     uint32_t zip_count = SLOT_ZIP_END - SLOT_ZIP_EXTRACT;
     sub_base = write_func_table(uc, sub_base, tramp_base, SLOT_ZIP_EXTRACT, zip_count);
 
-    // picocalc_gamepad_t (4 function pointers, API v9)
+    // picocalc_gamepad_t (5 function pointers: API v9, getAxis v10)
     uint32_t gamepad_addr = sub_base;
     uint32_t gamepad_count = SLOT_GAMEPAD_END - SLOT_GAMEPAD_GET_BUTTONS;
     sub_base = write_func_table(uc, sub_base, tramp_base, SLOT_GAMEPAD_GET_BUTTONS, gamepad_count);
+
+    // picocalc_gfx3d_t (23 function pointers: API v11, drawMeshAt v13, imageAddIndexed v16)
+    uint32_t gfx3d_addr = sub_base;
+    uint32_t gfx3d_count = SLOT_GFX3D_TABLE_END - SLOT_GFX3D_CREATE;
+    sub_base = write_func_table(uc, sub_base, tramp_base, SLOT_GFX3D_CREATE, gfx3d_count);
 
     // getLabel's strings, written on first use (label_addr); the API region
     // (64 KB) has room well past the ~1.4 KB of tables.
     s_label_count = 0;
     s_label_next = sub_base;
     s_label_end = sub_base + LABEL_AREA_SIZE;
+    s_opened_area = s_label_end;  // openedFile's copy (OPEN_PATH_MAX bytes)
+    s_opened_emu = 0;
 
     printf("[UNICORN] API sub-tables written, total %u bytes at 0x%08x..0x%08x\n",
            sub_base - api_base, api_base, sub_base);
@@ -3592,6 +3996,7 @@ void unicorn_build_api_struct(uc_engine *uc, uint32_t api_base, uint32_t tramp_b
     //   const picocalc_zip_t     *zip;          // offset 72
     //   uint32_t                  version;      // offset 76
     //   const picocalc_gamepad_t *gamepad;      // offset 80 (API v9)
+    //   const picocalc_gfx3d_t   *gfx3d;        // offset 84 (API v11)
     // };
     // NOTE: keep this struct (and api_struct_size above) in lockstep with
     // src/os/os.h's `struct PicoCalcAPI` — a mismatch here silently shifts
@@ -3618,8 +4023,9 @@ void unicorn_build_api_struct(uc_engine *uc, uint32_t api_base, uint32_t tramp_b
     write32(uc, api_base + 64, video_addr);
     write32(uc, api_base + 68, modplayer_addr);
     write32(uc, api_base + 72, zip_addr);
-    write32(uc, api_base + 76, 9);  // version = 9 (gamepad; 8 = http->setInsecure, tcp->connectEx; matches src/main.c g_api.version)
+    write32(uc, api_base + 76, 16);  // version = 16 (gfx3d->imageAddIndexed; 15 never released; 14 = gfx3d: 256 images; 13 = gfx3d->drawMeshAt; 12 = sys->openFile/openedFile/wasReturned; 11 = gfx3d, sys->getFirmwareId/getClockKhz/resetIdleTimer; 10 = gamepad->getAxis; 9 = gamepad; 8 = http->setInsecure, tcp->connectEx; matches src/main.c g_api.version)
     write32(uc, api_base + 80, gamepad_addr);
+    write32(uc, api_base + 84, gfx3d_addr);
 
-    printf("[UNICORN] PicoCalcAPI struct at 0x%08x, version=9\n", api_base);
+    printf("[UNICORN] PicoCalcAPI struct at 0x%08x, version=14\n", api_base);
 }

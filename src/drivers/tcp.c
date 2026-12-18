@@ -1,5 +1,6 @@
 #include "tcp.h"
 #include "wifi.h"
+#include "net_close.h"
 #include "mongoose.h"
 #include "umm_malloc.h"
 #include "pico/stdlib.h"
@@ -10,8 +11,15 @@
 #ifndef PSRAM_UNCACHED_OFFSET  // SIM_FIRMWARE_NET: 0 (host heap has no alias)
 #define PSRAM_UNCACHED_OFFSET 0x04000000u
 #endif
+// The ring starts at the block's next 8-byte line, so RX_RING_SLACK more is
+// allocated. umm keeps a block's header on the line before that, through the
+// cached alias, and rewrites it whenever a neighbour is freed: a write-back of
+// that line replaced the bytes sent through the uncached alias, and 1 connection
+// in about 300 got its first 4 bytes back as umm's header, on the device.
+#define RX_RING_SLACK 8u
 static inline uint8_t *rx_buf_uncached(const uint8_t *cached_ptr) {
-  return (uint8_t *)((uintptr_t)cached_ptr + PSRAM_UNCACHED_OFFSET);
+  uintptr_t line = ((uintptr_t)cached_ptr + 7u) & ~(uintptr_t)7u;
+  return (uint8_t *)(line + PSRAM_UNCACHED_OFFSET);
 }
 
 // TCP_CB_* come from os.h (tcp_event_t), shared with native apps.
@@ -21,11 +29,6 @@ static spin_lock_t *s_lock;  // the pool lock (see tcp.h)
 
 // Unconsumed bytes in Mongoose past which reading pauses (tcp_drain).
 #define TCP_RECV_PAUSE (16u * 1024u)
-
-// Unconsumed bytes in Mongoose past which the socket fails: the device's
-// TCP stack ignores is_full, so a reader that falls this far behind would
-// run Core 1's Mongoose pool out (as HTTP_RECV_OVERFLOW in http.c).
-#define TCP_RECV_OVERFLOW (32u * 1024u)
 
 // How long tcp_alloc waits for a slot that is being released.
 #define TCP_ALLOC_WAIT_MS 100
@@ -87,7 +90,7 @@ static tcp_conn_t *claim_slot(uint8_t *buf) {
 }
 
 tcp_conn_t *tcp_alloc(void) {
-    uint8_t *buf = umm_malloc(TCP_RECV_BUF_DEFAULT);
+    uint8_t *buf = umm_malloc(TCP_RECV_BUF_DEFAULT + RX_RING_SLACK);
     if (!buf) return NULL;
     tcp_reap();
     tcp_conn_t *got = claim_slot(buf);
@@ -197,8 +200,9 @@ bool tcp_connect(tcp_conn_t *c, const char *host, uint16_t port, bool use_ssl) {
     uint8_t *spill = c->spill;  // the last connection's unread end
     c->spill = NULL;
     c->spill_len = c->spill_off = 0;
-    c->deadline_connect = now_ms() + c->connect_timeout_ms;
+    c->deadline_connect = c->connect_timeout_ms ? now_ms() + c->connect_timeout_ms : 0;
     c->deadline_read = 0;
+    c->tx_backlog = 0;
     st_put(c, TCP_STATE_QUEUED);
     spin_unlock(s_lock, save);
     if (spill) umm_free(spill);
@@ -213,12 +217,31 @@ bool tcp_connect(tcp_conn_t *c, const char *host, uint16_t port, bool use_ssl) {
     return false;
 }
 
+// Both cores. It never goes below 0: a late event of the previous connection
+// can arrive after tcp_connect reset it.
+static void tx_backlog_sub(tcp_conn_t *c, uint32_t n) {
+    uint32_t save = spin_lock_blocking(s_lock);
+    c->tx_backlog -= n < c->tx_backlog ? n : c->tx_backlog;
+    spin_unlock(s_lock, save);
+}
+
 int tcp_write(tcp_conn_t *c, const void *buf, int len) {
     if (!c || !buf || len < 0 || st_get(c) != TCP_STATE_CONNECTED) return -1;
     if (len == 0) return 0;
 
+    // Too much is waiting for the network (see TCP_SEND_BACKLOG). The size of
+    // this write does not count: a single large write stays fine.
+    uint32_t save = spin_lock_blocking(s_lock);
+    bool full = c->tx_backlog >= TCP_SEND_BACKLOG;
+    if (!full) c->tx_backlog += (uint32_t)len;
+    spin_unlock(s_lock, save);
+    if (full) return -1;
+
     void *copy = umm_malloc(len);
-    if (!copy) return -1;
+    if (!copy) {
+        tx_backlog_sub(c, (uint32_t)len);
+        return -1;
+    }
     memcpy(copy, buf, len);
 
     conn_req_t req = {
@@ -230,6 +253,7 @@ int tcp_write(tcp_conn_t *c, const void *buf, int len) {
 
     if (!wifi_req_push(&req)) {
         umm_free(copy);
+        tx_backlog_sub(c, (uint32_t)len);
         return -1;
     }
     return len;
@@ -331,13 +355,12 @@ void tcp_set_read_timeout(tcp_conn_t *c, uint32_t ms) {
 
 // ── Core 1 ───────────────────────────────────────────────────────────────────
 
-// The one place a connection is dropped: clear fn_data so no later event
-// reaches the slot, and let Mongoose close it.
+// The one place a connection is dropped: no later event reaches the slot, and
+// what the app wrote still goes out, then the FIN (net_close.h).
 static void tcp_c1_detach(tcp_conn_t *c) {
     struct mg_connection *nc = (struct mg_connection *)c->pcb;
     if (!nc) return;
-    nc->fn_data = NULL;
-    nc->is_closing = 1;
+    net_close_conn(nc);
     c->pcb = NULL;
 }
 
@@ -379,7 +402,10 @@ void tcp_c1_fail(tcp_conn_t *c, const char *msg) {
 
 void tcp_c1_send(tcp_conn_t *c, const void *data, uint32_t len) {
     struct mg_connection *nc = (struct mg_connection *)c->pcb;
-    if (!nc || st_get(c) != TCP_STATE_CONNECTED) return;  // closed meanwhile
+    // CLOSING: written before the close, and the close request comes after this
+    // one in the ring, so the slot and the connection are still here.
+    tcp_conn_state_t st = st_get(c);
+    if (!nc || (st != TCP_STATE_CONNECTED && st != TCP_STATE_CLOSING)) return;
     if (!mg_send(nc, data, len))
         tcp_c1_fail(c, "send failed (out of memory)");
 }
@@ -446,8 +472,7 @@ static void tcp_drain(struct mg_connection *nc, tcp_conn_t *c) {
     spin_unlock(s_lock, save);
 
     if (len > 0) mg_iobuf_del(io, 0, len);
-    // Stop reading while the app lags (honoured by the socket build only;
-    // see HTTP_RECV_PAUSE in http.c).
+    // Stop reading while the app lags (see HTTP_RECV_PAUSE in http.c).
     nc->is_full = io->len >= TCP_RECV_PAUSE;
 }
 
@@ -491,6 +516,8 @@ void tcp_ev_fn(struct mg_connection *nc, int ev, void *ev_data) {
         tcp_drain(nc, c);
         if (nc->recv.len > TCP_RECV_OVERFLOW)
             tcp_c1_fail(c, "receive overflow (the app is not reading fast enough)");
+    } else if (ev == MG_EV_WRITE) {
+        tx_backlog_sub(c, (uint32_t)*(long *)ev_data);
     } else if (ev == MG_EV_ERROR) {
         char msg[TCP_ERR_MAX];
         if (!wifi_tls_verify_error(nc, msg, sizeof(msg)))

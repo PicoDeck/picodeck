@@ -277,6 +277,7 @@ elseif(SIM_FIRMWARE_NET)
         ${PICODECK_ROOT}/src/drivers/wifi.c
         ${PICODECK_ROOT}/src/drivers/http.c
         ${PICODECK_ROOT}/src/drivers/tcp.c
+        ${PICODECK_ROOT}/src/drivers/net_close.c
         ${PICODECK_ROOT}/third_party/mongoose/mongoose.c
         net/sim_net_shim.c
     )
@@ -377,11 +378,16 @@ set(PICODECK_CORE_SOURCES
     ${PICODECK_ROOT}/src/os/native_loader.c
     ${PICODECK_ROOT}/src/os/elf_plan.c
     ${PICODECK_ROOT}/src/os/fs_path.c
+    ${PICODECK_ROOT}/src/os/open_session.c
     ${PICODECK_ROOT}/src/os/app_identity.c
     ${PICODECK_ROOT}/src/os/app_manifest.c
+    ${PICODECK_ROOT}/src/os/file_types.c
+    ${PICODECK_ROOT}/src/os/file_open.c
+    ${PICODECK_ROOT}/src/os/open_with.c
     ${PICODECK_ROOT}/src/os/lua_bridge.c
     ${PICODECK_ROOT}/src/os/lua_bridge_display.c
     ${PICODECK_ROOT}/src/os/lua_bridge_input.c
+    ${PICODECK_ROOT}/src/os/btn_repeat.c
     ${PICODECK_ROOT}/src/os/lua_bridge_gamepad.c
     ${PICODECK_ROOT}/src/os/gamepad.c
     ${PICODECK_ROOT}/src/os/gamepad_map.c
@@ -398,7 +404,10 @@ set(PICODECK_CORE_SOURCES
     ${PICODECK_ROOT}/src/os/lua_bridge_graphics.c
     ${PICODECK_ROOT}/src/os/lua_bridge_3d.c
     ${PICODECK_ROOT}/src/os/gfx3d.c
+    ${PICODECK_ROOT}/src/os/gfx3d_api.c
+    ${PICODECK_ROOT}/src/os/firmware_id.c
     ${PICODECK_ROOT}/src/os/lua_bridge_gfx3d.c
+    ${PICODECK_ROOT}/src/os/color256.c
     ${PICODECK_ROOT}/src/os/chargrid.c
     ${PICODECK_ROOT}/src/os/chargrid_shapes.c
     ${PICODECK_ROOT}/src/os/chargrid_text.c
@@ -427,6 +436,7 @@ set(PICODECK_CORE_SOURCES
     ${PICODECK_ROOT}/src/os/small_alloc.c
     ${PICODECK_ROOT}/src/os/crashlog.c
     ${PICODECK_ROOT}/src/os/system_menu.c
+    ${PICODECK_ROOT}/src/os/default_apps_page.c
     ${PICODECK_ROOT}/src/os/idle_dim.c
     ${PICODECK_ROOT}/src/os/screenshot.c
     ${PICODECK_ROOT}/src/os/terminal.c
@@ -534,6 +544,9 @@ set_source_files_properties(${PICODECK_ROOT}/src/os/lua_bridge_chargrid.c PROPER
 set_source_files_properties(${PICODECK_ROOT}/src/os/splash_render.c PROPERTIES
     COMPILE_OPTIONS "-ffp-contract=off")
 
+include(${PICODECK_ROOT}/cmake/picodeck_firmware_id.cmake)
+picodeck_firmware_id(picodeck_simulator ${PICODECK_ROOT})
+
 target_include_directories(picodeck_simulator PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}
     ${CMAKE_CURRENT_SOURCE_DIR}/stubs
@@ -625,6 +638,11 @@ if(PICODECK_SIM_SANITIZE)
         # -fsanitize=bounds checks. Decoding any MP3 tripped it.
         set_source_files_properties(${LIBMAD_DIR}/synth.c PROPERTIES
             COMPILE_OPTIONS -fno-sanitize=bounds)
+        # AnimatedGIF defines ALLOWS_UNALIGNED on a 64-bit host and copies LZW
+        # output a uint64_t at a time (gif.inl). The firmware's 32-bit build
+        # copies bytes. Loading any GIF tripped it.
+        set_source_files_properties(${GIF_DIR}/src/AnimatedGIF.cpp PROPERTIES
+            COMPILE_OPTIONS -fno-sanitize=alignment)
     endif()
     target_link_options(picodeck_simulator PRIVATE -fsanitize=${_picodeck_san})
     message(STATUS "  - Sanitizers: ${_picodeck_san}")

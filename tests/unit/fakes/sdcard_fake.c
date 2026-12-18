@@ -31,6 +31,7 @@ static int         s_blocking_while_busy;
 static int         s_rename_ok_left = -1;
 static int         s_renames;
 static bool        s_fail_reads;
+static char        s_locked[256];
 
 static fake_file_t *lookup(const char *path) {
     for (int i = 0; i < FAKE_FILES; i++)
@@ -68,6 +69,7 @@ void sdfake_reset(void) {
     s_rename_ok_left = -1;
     s_renames = 0;
     s_fail_reads = false;
+    s_locked[0] = '\0';
 }
 
 void sdfake_fail_rename_after(int n_ok) { s_rename_ok_left = n_ok; }
@@ -101,6 +103,10 @@ bool sdfake_dir_exists(const char *path) {
 
 void sdfake_limit_writes(int limit) { s_write_limit = limit; }
 
+void sdfake_lock_file(const char *path) {
+    strncpy(s_locked, path ? path : "", sizeof(s_locked) - 1);
+}
+
 // ── sdcard.h subset ──────────────────────────────────────────────────────────
 
 char *sdcard_read_file(const char *path, int *out_len) {
@@ -117,6 +123,8 @@ char *sdcard_read_file(const char *path, int *out_len) {
 
 sdfile_t sdcard_fopen(const char *path, const char *mode) {
     bool write = strchr(mode, 'w') != NULL;
+    if (write && s_locked[0] && strcmp(path, s_locked) == 0)
+        return NULL;
     fake_file_t *f = write ? create(path) : lookup(path);
     if (!f)
         return NULL;
@@ -133,6 +141,8 @@ sdfile_t sdcard_fopen(const char *path, const char *mode) {
 
 int sdcard_fread(sdfile_t fh, void *buf, int len) {
     if (s_busy) s_blocking_while_busy++;
+    if (s_fail_reads)
+        return -1;
     fake_handle_t *h = fh;
     if (!h || len <= 0)
         return 0;
@@ -195,9 +205,22 @@ int sdcard_fsize_handle(sdfile_t fh) {
     return fh ? (int)((fake_handle_t *)fh)->file->len : -1;
 }
 
+// As on the device: f_stat succeeds on a directory too, size 0.
 int sdcard_fsize(const char *path) {
     fake_file_t *f = lookup(path);
-    return f ? (int)f->len : -1;
+    if (f)
+        return (int)f->len;
+    return sdfake_dir_exists(path) ? 0 : -1;
+}
+
+bool sdcard_stat(const char *path, sdcard_stat_t *out) {
+    fake_file_t *f = lookup(path);
+    if (!f && !sdfake_dir_exists(path))
+        return false;
+    memset(out, 0, sizeof(*out));
+    out->size = f ? (uint32_t)f->len : 0;
+    out->is_dir = f == NULL;
+    return true;
 }
 
 bool sdcard_fexists(const char *path) {

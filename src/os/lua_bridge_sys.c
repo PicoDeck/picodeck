@@ -2,6 +2,7 @@
 #include "app_identity.h"
 #include "lua_psram_alloc.h"
 #include "crashlog.h"
+#include "file_open.h"
 #include "idle_dim.h"
 #include "ota_update.h"
 #include "version.h"
@@ -49,7 +50,7 @@ static int l_sys_log(lua_State *L) {
 
 static int l_sys_sleep(lua_State *L) {
   int ms = (int)lb_checkint(L, 1);
-  // Every 10 ms: a background keyboard poll, so a physical Sym press is seen
+  // Every 10 ms: a background keyboard poll, so a physical menu key press is seen
   // during the sleep (it queues events and chars and accumulates press
   // edges without starting a new app-facing poll, so the app's next
   // input.update() still delivers them), then the same service pass as the
@@ -71,6 +72,13 @@ static int l_sys_sleep(lua_State *L) {
 }
 
 static int l_sys_reboot(lua_State *L) {
+#ifdef PICODECK_SIMULATOR
+  // No reset to model and no watchdog to fire: the app ends, as the native
+  // sys->reboot does there, and the launcher takes over.
+  printf("[SIM] sys.reboot(): back to the launcher\n");
+  lua_bridge_raise_exit(L);
+  return 0;
+#else
   (void)L;
   crashlog_clear_running(); // intentional — not an unclean exit
   kbd_prepare_reset();
@@ -78,6 +86,7 @@ static int l_sys_reboot(lua_State *L) {
   for (;;)
     tight_loop_contents();
   return 0;
+#endif
 }
 
 // Pause Core 1 (WiFi, audio, HTTP) for safe batch SD writes.
@@ -115,7 +124,7 @@ static int l_sys_isUSBPowered(lua_State *L) {
 
 static int l_sys_getPowerStatus(lua_State *L) {
   lua_createtable(L, 0, 2);
-  lua_pushboolean(L, gpio_get(USB_VBUS_PIN));
+  lua_pushboolean(L, kbd_is_charging());  // as the header's bolt (ui.c)
   lua_setfield(L, -2, "charging");
   lua_pushinteger(L, kbd_get_battery_percent());
   lua_setfield(L, -2, "percent");
@@ -128,6 +137,39 @@ static int l_sys_getPowerStatus(lua_State *L) {
 static int l_sys_exit(lua_State *L) {
   lua_bridge_raise_exit(L);
   return 0; // unreachable
+}
+
+// picocalc.sys.open(path [, {ask = true}]): open a file with the app that
+// opens its type (file_open.c). Returns false, reason when nothing happens;
+// otherwise it does not return: the app ends as at sys.exit() and the
+// launcher's session runs the chosen app, then starts this one again with
+// APP_RETURNED. Needs no requirement; the caller check is file_open's, and so are
+// the reasons (file_open.h lists them, incl. "running a script needs
+// root-filesystem" for a .lua file from a sandboxed caller).
+static int l_sys_open(lua_State *L) {
+  size_t len = 0;
+  const char *path = luaL_checklstring(L, 1, &len);
+  unsigned flags = 0;
+  if (!lua_isnoneornil(L, 2)) {
+    luaL_checktype(L, 2, LUA_TTABLE);
+    lua_getfield(L, 2, "ask");
+    if (lua_toboolean(L, -1))
+      flags |= FILE_OPEN_ASK;
+    lua_pop(L, 1);
+  }
+  char why[128];
+  file_open_status_t st;
+  if (strlen(path) != len) {  // an embedded NUL: never cut short into another path
+    snprintf(why, sizeof(why), "bad path");
+    st = FILE_OPEN_BAD_PATH;
+  } else {
+    st = file_open_request(path, flags, why, sizeof(why));
+  }
+  if (st == FILE_OPEN_OK)
+    lua_bridge_raise_exit(L);  // does not return
+  lua_pushboolean(L, 0);
+  lua_pushstring(L, why);
+  return 2;
 }
 
 // ── picocalc.sys.addMenuItem / clearMenuItems
@@ -552,6 +594,7 @@ static const luaL_Reg l_sys_lib[] = {{"getMemInfo", l_sys_getMemInfo},
                                      {"log", l_sys_log},
                                      {"sleep", l_sys_sleep},
                                      {"exit", l_sys_exit},
+                                     {"open", l_sys_open},
                                      {"reboot", l_sys_reboot},
                                      {"isUSBPowered", l_sys_isUSBPowered},
                                      {"getPowerStatus", l_sys_getPowerStatus},

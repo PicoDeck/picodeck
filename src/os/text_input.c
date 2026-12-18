@@ -134,7 +134,9 @@ static bool text_input_run(const char *title, const char *prompt,
         }
 
         char     ch      = kbd_get_char();
-        uint32_t pressed = kbd_get_buttons_pressed();
+        // A controller, as the launcher reads it: A accepts, B cancels.
+        uint32_t pressed = kbd_get_buttons_pressed() |
+                           (kbd_get_pad_nav_pressed() & (BTN_ENTER | BTN_ESC));
 
         if (pressed & BTN_ENTER) {
             confirmed = true;
@@ -176,6 +178,7 @@ bool text_input_show(const char *title, const char *prompt,
     int saved_font = display_get_font();
     display_set_font(0);
     bool ok = text_input_run(title, prompt, initial, out, out_len);
+    kbd_hide_held();  // the answering key and what was typed are not the app's
     display_set_font(saved_font);
     return ok;
 }

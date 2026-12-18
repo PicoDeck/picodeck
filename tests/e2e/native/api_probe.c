@@ -12,10 +12,16 @@
 //     (unicorn_build_api_struct), so gap != sizeof means its slot count
 //     drifted from os.h, which shifts every later table and `version`;
 //   - the gamepad table (API version 9, after `version`): read only when
-//     api->version says it is there, as apps must; its buttons (none held)
+//     api->version says it is there, as apps must, and getAxis (API version
+//     10) when that says so; its buttons (none held)
 //     and the labels of A's two slots (default: F4 and unbound), and that a
 //     label kept from startup still reads the same after many more calls
-//     (on the device the names are flash strings).
+//     (on the device the names are flash strings);
+//   - the gfx3d table (API version 11, after `gamepad`). What is in it is
+//     tests/e2e/native/gfx3d_probe.c's;
+//   - sys->openedFile / wasReturned (API version 12, after resetIdleTimer):
+//     "PROBE open file=<path or -> returned=<0|1>", read only when
+//     api->version says they are there.
 // It also logs one "PERF ..." line (not a PROBE line) for
 // test_native.py::test_native_app_does_not_inherit_perf_pacing: the state
 // perf->getFPS() and an unpaced perf->endFrame() see at app start.
@@ -36,7 +42,7 @@
     X(appconfig, picocalc_appconfig_t) X(crypto, picocalc_crypto_t)      \
     X(graphics, picocalc_graphics_t) X(video, picocalc_video_t)          \
     X(modplayer, picocalc_modplayer_t) X(zip, picocalc_zip_t)          \
-    X(gamepad, picocalc_gamepad_t)
+    X(gamepad, picocalc_gamepad_t) X(gfx3d, picocalc_gfx3d_t)
 
 typedef struct {
     const char *name;
@@ -82,6 +88,26 @@ void picodeck_main(const PicoCalcAPI *api, const char *app_dir,
         for (int i = 0; i < 10000; i++)
             (void)api->gamepad->getLabel(PAD_Y, 0);
         log("PROBE gamepad kept label_a=%s", a0 ? a0 : "-");
+    }
+    if (api->version >= 10) {
+        // getAxis returns a float (the base AAPCS: in r0). As its bits: this
+        // links no libgcc, and the test sees exactly what the app got.
+        static const int axes[6] = {AXIS_LX, AXIS_LY, AXIS_RX,
+                                    AXIS_RY, AXIS_LT, AXIS_RT};
+        union { float f; uint32_t u; } v[7];
+        api->sys->poll();
+        for (int i = 0; i < 6; i++)
+            v[i].f = api->gamepad->getAxis(axes[i]);
+        v[6].f = api->gamepad->getAxis(6); // not an axis
+        log("PROBE gamepad axes %x %x %x %x %x %x bad=%x",
+            (unsigned)v[0].u, (unsigned)v[1].u, (unsigned)v[2].u,
+            (unsigned)v[3].u, (unsigned)v[4].u, (unsigned)v[5].u,
+            (unsigned)v[6].u);
+    }
+    if (api->version >= 12) {
+        const char *f = api->sys->openedFile();
+        log("PROBE open file=%s returned=%d", f ? f : "-",
+            api->sys->wasReturned() ? 1 : 0);
     }
     log("PROBE done");
 }

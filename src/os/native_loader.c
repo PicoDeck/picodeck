@@ -3,6 +3,7 @@
 #include "app_identity.h"
 #include "gamepad.h"
 #include "app_abi.h"
+#include "gfx3d.h"
 #include "../drivers/audio.h"
 #include "../drivers/display.h"
 #include "../drivers/http.h"
@@ -49,12 +50,6 @@
 #define PSRAM_CS1_CACHED_END     0x12000000u
 #define PSRAM_CACHED_TO_UNCACHED 0x04000000u  // add to get uncached alias
 
-// Maximum virtual address range accepted for a native app image.
-// Rejects malformed or malicious ELFs before attempting a heap allocation.
-// 7 MB covers apps like TIC-80 (~5.4 MB with 4 MB sbrk heap in BSS).
-// The real limit is available PSRAM (6 MB on Pimoroni Pico Plus 2 W).
-#define NATIVE_MAX_IMAGE_SIZE (7u * 1024u * 1024u)
-
 // =============================================================================
 // ELF validation and relocation live in elf_plan.c (pure, host-tested and
 // fuzzed under tests/unit and tests/fuzz); this file does the I/O, placement
@@ -68,6 +63,7 @@
 #define C_BG COLOR_BLACK
 
 extern PicoCalcAPI g_api;
+volatile bool g_native_exit = false;
 
 // Name of the app currently being loaded, for error records.
 static const char *s_loading_app_name = NULL;
@@ -165,10 +161,15 @@ void native_res_release(int kind, void *h) {
   case NATIVE_RES_VIDEO:      video_player_destroy((video_player_t *)h); break;
   case NATIVE_RES_MOD:        mod_player_destroy((mod_player_t *)h); break;
   case NATIVE_RES_TERMINAL:   terminal_free((terminal_t *)h); break;
-#ifndef PICODECK_SIMULATOR
-  // The simulator has no crypto, and its qmiAlloc is the emulator's own
-  // heap (gone with the Unicorn instance): neither is ever tracked there.
+  // Either may go first at exit: a context's records may name a mesh, but only gfx3d_end
+  // reads them, and gfx3d_free touches no mesh.
+  case NATIVE_RES_GFX3D:      gfx3d_free((gfx3d_t *)h); break;
+  case NATIVE_RES_GFX3D_MESH: gfx3d_tmesh_free((gfx3d_tmesh_t *)h); break;
+  // Under Unicorn qmiAlloc is the emulator's own heap (gone with the
+  // instance) and never tracked; the web build's (sim_native_api.c) is.
   case NATIVE_RES_QMI:        umm_free(h); break;
+#ifndef PICODECK_SIMULATOR
+  // The simulator has no crypto.
   case NATIVE_RES_AES:        crypto_aes_free((crypto_aes_t *)h); break;
   case NATIVE_RES_ECDH:       crypto_ecdh_free((crypto_ecdh_t *)h); break;
 #endif
@@ -240,6 +241,7 @@ static bool native_run_app(const app_entry_t *app) {
   printf("[NATIVE] Loading '%s' via Unicorn Engine\n", app->name);
   char elf_path[256];
   snprintf(elf_path, sizeof(elf_path), "%s/main.elf", app->path);
+  kbd_hide_held();  // a key held through the launch is not the app's
   bool ok = unicorn_run_app(elf_path, app->path, app->id, app->name);
   // Same teardown as firmware (below), minus the Core 1 pause.
   atomic_store(&g_native_audio_callback, NULL);
@@ -272,6 +274,7 @@ typedef struct {
   picocalc_modplayer_t modplayer;
   picocalc_terminal_t terminal;
   picocalc_crypto_t crypto;
+  picocalc_gfx3d_t gfx3d;
 } native_api_t;
 
 static pcfile_t napi_fs_open(const char *path, const char *mode) {
@@ -345,6 +348,15 @@ static pccrypto_ecdh_t napi_ecdh_p256(void) {
 }
 static void napi_ecdh_free(pccrypto_ecdh_t ctx) { native_res_drop(NATIVE_RES_ECDH, ctx); }
 
+static pc3d_t napi_gfx3d_create(int capacity) {
+  return native_res_adopt(NATIVE_RES_GFX3D, g_api.gfx3d->create(capacity));
+}
+static void napi_gfx3d_destroy(pc3d_t g) { native_res_drop(NATIVE_RES_GFX3D, g); }
+static pc3dmesh_t napi_gfx3d_mesh_new(const pc3d_mesh_desc_t *d) {
+  return native_res_adopt(NATIVE_RES_GFX3D_MESH, g_api.gfx3d->meshNew(d));
+}
+static void napi_gfx3d_mesh_free(pc3dmesh_t m) { native_res_drop(NATIVE_RES_GFX3D_MESH, m); }
+
 // NULL when PSRAM has no ~1 KB block.  Free with umm_free after the app's
 // handles have been released.
 static native_api_t *native_api_new(void) {
@@ -394,6 +406,12 @@ static native_api_t *native_api_new(void) {
   n->crypto.ecdhP256 = napi_ecdh_p256;
   n->crypto.ecdhFree = napi_ecdh_free;
   n->api.crypto = &n->crypto;
+  n->gfx3d = *g_api.gfx3d;
+  n->gfx3d.create = napi_gfx3d_create;
+  n->gfx3d.destroy = napi_gfx3d_destroy;
+  n->gfx3d.meshNew = napi_gfx3d_mesh_new;
+  n->gfx3d.meshFree = napi_gfx3d_mesh_free;
+  n->api.gfx3d = &n->gfx3d;
   return n;
 }
 
@@ -759,7 +777,7 @@ static bool native_run_app(const app_entry_t *app) {
     }
   }
 
-  kbd_clear_state();
+  kbd_hide_held();  // a key held through the launch is not the app's
 
   // ── 8. Launch app ─────────────────────────────────────────────────────────
   display_clear(C_BG);
@@ -810,8 +828,10 @@ static bool native_run_app(const app_entry_t *app) {
   // runs the entry point on the PSP.
   native_launch_t launch = {entry_fn, &napi->api, app->path, app->id,
                             app->name};
+  g_native_exit = false;  // a stale request is not this app's
   app_stack_run(stack_buf, stack_size, APP_STACK_NATIVE, native_launch_thunk,
                 &launch);
+  g_native_exit = false;  // nor the next one's (an openFile the app never read)
 
   ok = true;
   printf("[NATIVE] Stack high-water: %lu of %lu bytes\n",

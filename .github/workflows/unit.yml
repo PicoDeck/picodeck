@@ -19,15 +19,17 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      # test_zip_archive compiles third_party/miniz (a submodule).
-      - name: Fetch the miniz submodule
-        run: git submodule update --init --depth 1 third_party/miniz
+      # test_zip_archive compiles third_party/miniz; test_ssh_transport includes
+      # umm_malloc.h through the Lua bridge's header.
+      - name: Fetch the submodules the host tests compile
+        run: git submodule update --init --depth 1 third_party/miniz third_party/umm_malloc
 
       - name: Install dependencies
         run: |
           sudo apt-get update -q
-          # clang: its compiler-rt carries ASan/UBSan; lua5.4: make test-lua
-          sudo apt-get install -y cmake clang curl unzip lua5.4 python3-venv
+          # clang: its compiler-rt carries ASan/UBSan; lua5.4: make test-lua;
+          # openssh-server: test_ssh_transport_live, which skips without sshd
+          sudo apt-get install -y cmake clang curl unzip lua5.4 python3-venv openssh-server
           command -v lua >/dev/null || sudo ln -sf "$(command -v lua5.4)" /usr/local/bin/lua
           python3 -m venv .venv
           .venv/bin/pip install --upgrade pip
@@ -42,6 +44,14 @@ jobs:
 
       - name: Fetch the FatFS sources
         run: scripts/ci/fetch-fatfs.sh
+
+      # test_lua_hook_arm compiles the Lua core, which make test-unit fetches
+      # (download-lua → scripts/ci/fetch-lua.sh, cached like the FatFS zip).
+      - name: Cache the Lua tarball
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/picodeck/lua-5.4.7.tar.gz
+          key: lua-5.4.7-9fbf5e28
 
       - name: C unit tests (ctest)
         run: make test-unit UNIT_CC=clang

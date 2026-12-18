@@ -56,6 +56,14 @@ jobs:
           # (stale builds).
           key: ${{ runner.os }}-simulator${{ matrix.sim != 'release' && format('-{0}', matrix.sim) || '' }}-${{ hashFiles('simulator/**', 'src/**', 'CMakeLists.txt', 'cmake/**', 'Makefile', 'scripts/ci/install-sim-deps.sh') }}
 
+      # The build fetches Lua (download-lua → scripts/ci/fetch-lua.sh) even
+      # when build_dir is restored; the tarball is cached on its own.
+      - name: Cache the Lua tarball
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/picodeck/lua-5.4.7.tar.gz
+          key: lua-5.4.7-9fbf5e28
+
       - name: Build simulator (${{ matrix.sim }})
         run: |
           source .venv/bin/activate
@@ -142,6 +150,12 @@ jobs:
           pip install --upgrade pip
           pip install -r tests/e2e/requirements.txt
 
+      - name: Cache the Lua tarball
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/picodeck/lua-5.4.7.tar.gz
+          key: lua-5.4.7-9fbf5e28
+
       - name: Build simulator (firmware-net, ${{ matrix.sim }})
         run: make ${{ matrix.target }}
 
@@ -189,6 +203,12 @@ jobs:
           source .venv/bin/activate
           pip install --upgrade pip
           pip install -r tests/e2e/requirements.txt
+
+      - name: Cache the Lua tarball
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/picodeck/lua-5.4.7.tar.gz
+          key: lua-5.4.7-9fbf5e28
 
       - name: Build simulator (tsan)
         run: make simulator-tsan

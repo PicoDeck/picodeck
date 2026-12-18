@@ -31,23 +31,29 @@ jobs:
           sudo apt-get update -q
           sudo apt-get install -y cmake gcc-arm-none-eabi libnewlib-arm-none-eabi libstdc++-arm-none-eabi-newlib
 
+      # A tag run restores caches saved on the default branch, so these hit
+      # once master's own CI has run; on a miss the scripts fetch the files.
+      - name: Cache the Lua tarball
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/picodeck/lua-5.4.7.tar.gz
+          key: lua-5.4.7-9fbf5e28
+
+      - name: Cache the FatFS zip
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/picodeck/ff15.zip
+          key: fatfs-ff15-e0d76654
+
       - name: Fetch third-party dependencies
         run: |
-          # Lua 5.4.7
-          mkdir -p third_party/lua-5.4
-          curl -fL https://www.lua.org/ftp/lua-5.4.7.tar.gz \
-            | tar -xz --strip-components=1 -C third_party/lua-5.4/
-          # Make luaconf.h honour the CMake Lua config (see cmake/picodeck_lua.cmake)
-          cmake -DLUA_SRC_DIR=third_party/lua-5.4/src -P cmake/picodeck_lua.cmake
-
-          # FatFS R0.15 — extracts upstream sources only.
-          # ffconf.h and port/diskio_spi.c are project-specific and already
-          # present from the checkout step.
-          curl -fL https://elm-chan.org/fsw/ff/arc/ff15.zip -o /tmp/ff15.zip
-          unzip -j /tmp/ff15.zip \
-            'source/ff.c' 'source/ff.h' 'source/diskio.h' \
-            'source/ffsystem.c' 'source/ffunicode.c' \
-            -d third_party/fatfs/
+          # Lua 5.4.7 from lua.org, or Debian's or Fedora's copy of the same
+          # tarball (SHA-256 checked), with luaconf.h patched to honour the
+          # CMake Lua config: scripts/ci/fetch-lua.sh, cmake/picodeck_lua.cmake.
+          make download-lua
+          # FatFS R0.15's upstream sources only (SHA-256 checked); ffconf.h
+          # and port/diskio_spi.c are project-specific and tracked.
+          scripts/ci/fetch-fatfs.sh
 
       - name: Clone Pico SDK
         run: |
@@ -125,15 +131,14 @@ jobs:
             libsdl2-image-dev \
             libcurl4-openssl-dev
 
-      - name: Fetch Lua
-        run: |
-          mkdir -p third_party/lua-5.4
-          curl -fL https://www.lua.org/ftp/lua-5.4.7.tar.gz \
-            | tar -xz --strip-components=1 -C third_party/lua-5.4/
-          # Make luaconf.h honour the CMake Lua config (see cmake/picodeck_lua.cmake)
-          cmake -DLUA_SRC_DIR=third_party/lua-5.4/src -P cmake/picodeck_lua.cmake
+      - name: Cache the Lua tarball
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/picodeck/lua-5.4.7.tar.gz
+          key: lua-5.4.7-9fbf5e28
 
       - name: Build simulator
+        # `make simulator` fetches and patches Lua (download-lua) itself.
         run: make simulator
 
       - name: Upload simulator artifact
