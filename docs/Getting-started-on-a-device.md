@@ -62,7 +62,7 @@ The system menu key is **Shift+F5**, which the keyboard reports as F10, so the l
 
 ## 4. Connect to WiFi
 
-The App Store and any networked app need WiFi. In the system menu open **Settings**, then **WiFi Settings**, and type the network name and password. They are saved in `/system/config.json` on the card, unencrypted. The device connects at boot to set its clock, then disconnects again unless the running app declares the [`"http"` requirement](Global-Variables-and-Permissions.md#app-requirements) or you turn off **Auto Disconnect** in the same menu.
+The App Store and any networked app need WiFi. In the system menu open **Settings**, then **WiFi Settings**, and type the network name and password (the App Store and System Update open the same dialog when no network is saved). They are saved in `/system/config.json` on the card, unencrypted. The device connects at boot to set its clock, then disconnects again unless the running app declares the [`"http"` requirement](Global-Variables-and-Permissions.md#app-requirements) or you turn off **Auto Disconnect** in the same menu.
 
 ## 5. Copy your own apps
 
