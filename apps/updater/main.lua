@@ -188,6 +188,7 @@ end
 
 local WIFI_WAIT_MS = 20000  -- for a join to finish before giving up
 local wifi_wait_until = nil -- set while SCR_CHECKING waits for a join
+local join_failed = false   -- the last wait for a saved network gave up
 
 local function online()
     return net.getStatus() == net.kStatusConnected
@@ -201,6 +202,7 @@ end
 
 local function wifi_failed()
     wifi_wait_until = nil
+    join_failed = wifi.isAvailable() and wifi.isConfigured()
     error_msg = "WiFi not connected"
     sys.log("UPDATER: " .. error_msg)
     ui.toast(error_msg, ui.TOAST_ERROR)
@@ -225,6 +227,7 @@ local function check_for_update()
         return
     end
     wifi_wait_until = nil
+    join_failed = false
 
     local conn = net.http.new(GH_API_HOST, 443, true)
     if not conn then
@@ -801,6 +804,11 @@ local function draw_main()
         draw_centered(110, "WiFi isn't set up yet", YELLOW, BLACK)
         draw_centered(126, a .. ": Set up WiFi", CYAN, BLACK)
         ui.drawFooter("ESC: Exit", a .. ": Set up WiFi")
+    elseif join_failed and not online() then
+        -- The saved network did not join: wrong password, out of range.
+        draw_centered(110, "Couldn't connect to WiFi", RED, BLACK)
+        draw_centered(126, a .. ": Retry   " .. x .. ": Change WiFi", CYAN, BLACK)
+        ui.drawFooter("ESC: Exit", a .. ":Retry  " .. x .. ":WiFi")
     else
         draw_centered(110, "Press " .. a .. " to check", CYAN, BLACK)
         draw_centered(126, "for updates", CYAN, BLACK)

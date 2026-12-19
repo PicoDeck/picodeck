@@ -8,13 +8,15 @@ import time
 
 import pytest
 
-from pad_apps import finish, finish_key, launch, mark, press, set_wifi, tap
+from pad_apps import (finish, finish_key, launch, mark, press, region,
+                      set_wifi, tap)
 
 pytestmark = pytest.mark.sd(fixtures=[], reserve=1)
 
 NOT_CONNECTED = r"^UPDATER: WiFi not connected$"
 SETUP = r"^UPDATER: WiFi setup$"
 WIFI_WAIT_S = 20  # apps/updater/main.lua WIFI_WAIT_MS
+MESSAGE = (0, 100, 320, 150)  # draw_main's message lines
 
 
 @pytest.fixture
@@ -61,6 +63,22 @@ def test_updater_waits_for_wifi_then_gives_up(configured):
     texts = [l.get("text", "") for l in sim.get_log_lines(seq)]
     assert "UPDATER: WiFi not connected" not in texts, texts
     sim.wait_for_log(NOT_CONNECTED, timeout=WIFI_WAIT_S + 10, since_seq=seq)
+    finish(sim)
+
+
+def test_updater_says_it_could_not_connect(configured):
+    """After the wait gives up, the main screen says the saved network did not
+    connect and offers to change it, not "Press A to check" again."""
+    sim = configured
+    set_wifi(sim, "connecting")
+    seq = mark(sim)
+    launch(sim, "updater")
+    first = region(sim, MESSAGE)
+    press(sim, "a")
+    sim.wait_for_log(NOT_CONNECTED, timeout=WIFI_WAIT_S + 10, since_seq=seq)
+    time.sleep(0.5)
+    assert region(sim, MESSAGE) != first, \
+        "the main screen did not change after the join failed"
     finish(sim)
 
 
