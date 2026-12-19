@@ -24,7 +24,7 @@ USB powers only the Pico board. The screen and keyboard run from the PicoCalc's 
 
 ## 2. Put apps on the card
 
-The firmware writes three things to the card itself: the **App Store** (`/apps/store`), **System Update** (`/apps/updater`) and the shared Lua libraries (`/system/lib`). It does so at the first boot, and again at the first boot after every firmware update. So a blank card boots to a launcher whose System tab lists App Store and System Update, and the App Store installs the rest. These files belong to the firmware: an edit to them is overwritten, and one you delete comes back at the next boot. Firmware before v0.7.0 puts nothing on the card: copy `apps/store`, `apps/updater` and `system/` from that release's **Source code (zip)** by hand.
+The firmware writes two things to the card itself: the **App Store** (`/apps/store`) and the shared Lua libraries (`/system/lib`). It does so at the first boot, and again at the first boot after every firmware update. So a blank card boots to a launcher whose System tab lists the App Store, and the App Store installs the rest. These files belong to the firmware: an edit to them is overwritten, and one you delete comes back at the next boot. Firmware before v0.7.0 puts nothing on the card: copy `apps/store` and `system/` from that release's **Source code (zip)** by hand.
 
 The App Store installs the first-party apps that have their own repositories: Minesweeper, Neurogram, the Calculator, the Text Editor, the File Manager, DOS/86, Burn-In Fixer and more. The rest are in the release's **Source code (zip)**: LLM Chat, SSH, Wikipedia, the C64 emulator, Guinea Pig Run, PicoForge, and the demos and test apps. Copy the ones you want from its `apps/` folder to `/apps/` on the card.
 
@@ -34,7 +34,6 @@ The card then looks like this. `/data` and any missing top-level folders are cre
 SD:/
 ├── apps/
 │   ├── store/          the App Store (written by the firmware)
-│   ├── updater/        System Update (written by the firmware)
 │   ├── hello/          an app you copied
 │   │   ├── app.json
 │   │   └── main.lua
@@ -62,7 +61,7 @@ The system menu key is **Shift+F5**, which the keyboard reports as F10, so the l
 
 ## 4. Connect to WiFi
 
-The App Store and any networked app need WiFi. In the system menu open **Settings**, then **WiFi Settings**, and type the network name and password (the App Store and System Update open the same dialog when no network is saved). They are saved in `/system/config.json` on the card, unencrypted. The device connects at boot to set its clock, then disconnects again unless the running app declares the [`"http"` requirement](Global-Variables-and-Permissions.md#app-requirements) or you turn off **Auto Disconnect** in the same menu.
+The App Store and any networked app need WiFi. In the system menu open **Settings**, then **WiFi Settings**, and type the network name and password (the App Store opens the same dialog when no network is saved). They are saved in `/system/config.json` on the card, unencrypted. The device connects at boot to set its clock, then disconnects again unless the running app declares the [`"http"` requirement](Global-Variables-and-Permissions.md#app-requirements) or you turn off **Auto Disconnect** in the same menu.
 
 ## 5. Copy your own apps
 
@@ -84,7 +83,7 @@ For repeated copies while developing, the [dev commands](Simulator-and-Testing.m
 
 ## 6. Keep it up to date
 
-**System Update** ([`apps/updater`](https://github.com/PicoDeck/picodeck/tree/master/apps/updater)) and the App Store install new firmware over WiFi, signed releases only. A firmware update brings the App Store, System Update and the libraries that go with it: the first boot after it writes them to the card. The App Store offers an update for any installed app it lists, whether it installed it or you copied it; copy the others again from the new release's source zip.
+The **App Store** installs new firmware over WiFi, signed releases only: when one is out, its Browse tab says so, and the **Updates** tab lists it as **PicoDeck Firmware**. A firmware update brings the App Store and the libraries that go with it: the first boot after it writes them to the card. (v0.7.1 and earlier also put a **System Update** app on the card. It could not install updates, and the first boot of a newer firmware deletes it.) The App Store offers an update for any installed app it lists, whether it installed it or you copied it; copy the others again from the new release's source zip.
 
 To flash by hand again without reaching for BOOTSEL, turn on **Settings > Developer Mode**; the system menu then has **Reboot to Flash**, which brings up the `RP2350` drive.
 

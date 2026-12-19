@@ -618,8 +618,9 @@ static const luaL_Reg l_sys_lib[] = {{"getMemInfo", l_sys_getMemInfo},
                                      {NULL, NULL}};
 
 
-// sys.applyUpdate is for the OS's own updaters: the "system-update"
-// requirement AND an OS app (under /system/, or the updater/store id).
+// sys.applyUpdate is for the OS's own updater: the "system-update"
+// requirement AND an OS app (under /system/, or the App Store's id; System
+// Update, net.picodeck.updater, is retired: card_files.c removes it).
 // app.json is written by the app itself, so the requirement alone is
 // consent, not a boundary; the id/location check narrows it to OS apps.
 static bool sys_update_allowed(void) {
@@ -628,8 +629,7 @@ static bool sys_update_allowed(void) {
     return false;
   if (strncasecmp(me->dir, "/system/", 8) == 0)
     return true;
-  return strcmp(me->id, "net.picodeck.updater") == 0 ||
-         strcmp(me->id, "net.picodeck.store") == 0;
+  return strcmp(me->id, "net.picodeck.store") == 0;
 }
 
 void lua_bridge_sys_init(lua_State *L) {

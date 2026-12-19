@@ -636,7 +636,7 @@ function picocalc.sys.getVersion() end
 ---and `/system/update.sig` (DER ECDSA P-256 signature of the image by the
 ---PicoDeck update key the firmware was built with); refuses the image otherwise.
 ---Then asks the user to confirm; reboots on success. **Only present** for OS apps (id
----`net.picodeck.updater`/`net.picodeck.store`, or under `/system/`) that declare the
+---`net.picodeck.store`, the App Store, or under `/system/`) that declare the
 ---`"system-update"` requirement; nil otherwise.
 ---@param path string Absolute SD card path to the `.bin` file
 ---@return boolean ok false with an error ("cancelled" if declined)

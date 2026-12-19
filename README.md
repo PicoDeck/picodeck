@@ -222,13 +222,12 @@ This produces `build/picodeck.uf2`.
 
 ## Prepare your SD card
 
-Format the SD card as FAT32. The firmware writes the App Store (`apps/store`), System Update (`apps/updater`) and the shared libraries (`system/lib`, what `picocalc.sys.loadlib` loads) to the card at its first boot and after every firmware update, from copies built into the image (`tools/card_files.py`, `src/os/card_files.c`). They belong to the firmware: edits to them on the card are overwritten. The App Store installs the first-party apps that have their own repositories (Minesweeper, Neurogram, the Calculator, the Text Editor, the File Manager, DOS/86, Burn-In Fixer and others). Copy any app from this repository's `apps/` folder to the card's `/apps/`.
+Format the SD card as FAT32. The firmware writes the App Store (`apps/store`) and the shared libraries (`system/lib`, what `picocalc.sys.loadlib` loads) to the card at its first boot and after every firmware update, from copies built into the image (`tools/card_files.py`, `src/os/card_files.c`). They belong to the firmware: edits to them on the card are overwritten. The App Store also installs firmware updates (its Updates tab); the System Update app that v0.7.1 and earlier put in `apps/updater` could not, and the first boot of a newer firmware deletes it. The App Store installs the first-party apps that have their own repositories (Minesweeper, Neurogram, the Calculator, the Text Editor, the File Manager, DOS/86, Burn-In Fixer and others). Copy any app from this repository's `apps/` folder to the card's `/apps/`.
 
 ```
 SD:/
 ├── apps/
 │   ├── store/      (written by the firmware)
-│   ├── updater/    (written by the firmware)
 │   └── hello/      (copied by you)
 │       ├── app.json
 │       └── main.lua

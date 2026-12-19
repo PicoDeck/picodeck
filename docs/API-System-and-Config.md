@@ -382,7 +382,7 @@ end
 #### `picocalc.sys.applyUpdate(path)`
 Flash a firmware image (`picodeck.bin`) from the SD card. **Only present**
 for apps that declare `"system-update"` AND are OS apps (id
-`net.picodeck.updater` / `net.picodeck.store`, or installed under `/system/`).
+`net.picodeck.store`, the App Store, or installed under `/system/`).
 `path` goes through the sandbox like any other: to read `/system/update.bin` the
 app also needs `"root-filesystem"`, or the call returns `false, "access denied"`.
 

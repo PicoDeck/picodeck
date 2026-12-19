@@ -433,6 +433,10 @@ local function compute_updates()
     -- Check firmware update
     if catalog.firmware and catalog.firmware.version then
         local local_ver = sys.getVersion()
+        -- A build without tags names itself by a commit hash ("583b65b"),
+        -- whose digit runs would compare as a random version: count it as
+        -- 0.0.0, so a release is offered, as to any dev build.
+        if not local_ver:match("^v?%d+%.%d+") then local_ver = "0.0.0" end
         if version_newer(catalog.firmware.version, local_ver) then
             fw_info = catalog.firmware
         else
@@ -1243,6 +1247,15 @@ end
 local function draw_browse()
     display.clear(BLACK)
     local tab_h = draw_tab_bar(draw_header("App Store"))
+
+    -- Firmware updates live on the Updates tab, one tab to the right: say so
+    -- here, where the store opens.
+    if fw_info then
+        local note = truncate("New firmware " .. tostring(fw_info.version) .. " - " ..
+                              pad_key(gp.PAD_R) .. ": Updates", W - 8)
+        draw_centered(tab_h + 3, note, ORANGE, BLACK)
+        tab_h = tab_h + 15
+    end
 
     -- Category filter bar
     local cat_y = tab_h + 2

@@ -5,9 +5,9 @@ Medium "wifi_pass readable", Audio/storage Medium "PIO PSRAM has no bounds").
 - `picocalc.sysconfig` exists only with the "sysconfig" requirement, and even
   then `wifi_pass` is write-only.
 - `sys.applyUpdate` exists only with "system-update" AND an OS app id
-  (the updater/store), refuses an image without a valid .sha256 and ECDSA
-  signature (the TEST update key in the simulator), and asks for confirmation
-  before flashing.
+  (the App Store's: retired System Update's no longer counts), refuses an
+  image without a valid .sha256 and ECDSA signature (the TEST update key in
+  the simulator), and asks for confirmation before flashing.
 - `sys.pioPsramRead/Write` refuse the OS-reserved range (MP3 ring + video
   pool below PIO_PSRAM_APP_BASE) and anything past the chip.
 - `sys.qmiPsram*` handles are bounds-checked userdata, not raw pointers.
@@ -232,6 +232,14 @@ def test_system_update_needs_an_os_app_id(sim):
     _passed(run_lua_app(sim, "priv_upd_plain"))
 
 
+def test_retired_system_update_id_has_no_apply_update(sim):
+    """System Update (net.picodeck.updater) is retired: the App Store installs
+    firmware, so the old id with system-update no longer gets applyUpdate."""
+    stage_lua_app(sim.sd_card_path, "priv_upd_retired", UPDATE_PRESENCE_APP,
+                  requirements=["system-update"], id="net.picodeck.updater")
+    _passed(run_lua_app(sim, "priv_upd_retired"))
+
+
 def test_os_updater_without_requirement_has_no_apply_update(sim):
     stage_lua_app(sim.sd_card_path, "priv_upd_noreq", UPDATE_PRESENCE_APP,
                   id="net.picodeck.store")
@@ -239,20 +247,20 @@ def test_os_updater_without_requirement_has_no_apply_update(sim):
 
 
 def test_apply_update_asks_before_flashing(sim, tmp_path):
-    """The OS updater id with system-update gets applyUpdate, and for an image
+    """The App Store's id with system-update gets applyUpdate, and for an image
     that is correctly signed it shows a confirmation naming the file; Esc
     cancels without flashing."""
     image = fake_firmware()
     stage_update_files(sim.sd_card_path, image, tmp_path)
     stage_lua_app(sim.sd_card_path, "priv_upd_ok", UPDATE_CONFIRM_APP,
                   requirements=["system-update", "root-filesystem"],
-                  id="net.picodeck.updater", files={"fw.bin": image})
+                  id="net.picodeck.store", files={"fw.bin": image})
     seq = sim.get_log_buffer(tail=1).get("next_seq", 0)
     sim.launch_app("priv_upd_ok")
     sim.wait_for_log("T7:CONFIRM_NEXT", timeout=15, since_seq=seq)
     outcome = _press_until_exit(sim, "esc")
     assert outcome.get("result") == "returned", outcome
-    res = json.loads((Path(sim.sd_card_path) / "data" / "net.picodeck.updater" /
+    res = json.loads((Path(sim.sd_card_path) / "data" / "net.picodeck.store" /
                       "test_results.json").read_text())
     cases = {c["name"]: c for c in res["cases"]}
     assert res["done"], res
@@ -359,7 +367,7 @@ def test_apply_update_refuses_unsigned_or_bad_image(sim, tmp_path, case, expect)
     stage_lua_app(sim.sd_card_path, name,
                   UPDATE_REFUSED_APP.replace("EXPECT", json.dumps(expect)),
                   requirements=["system-update", "root-filesystem"],
-                  id="net.picodeck.updater", files={"fw.bin": image})
+                  id="net.picodeck.store", files={"fw.bin": image})
     # No dialog: the app must finish on its own.
     _passed(run_lua_app(sim, name, timeout=20))
 

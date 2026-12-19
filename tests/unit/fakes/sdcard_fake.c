@@ -248,6 +248,29 @@ bool sdcard_delete(const char *path) {
     return true;
 }
 
+// sdcard_delete_recursive: every file and directory below path, then path.
+bool sdcard_delete_recursive(const char *path) {
+    size_t n = strlen(path);
+    bool found = false;
+    for (int i = 0; i < FAKE_FILES; i++) {
+        fake_file_t *f = &s_files[i];
+        if (f->used && (strcmp(f->path, path) == 0 ||
+                        (strncmp(f->path, path, n) == 0 && f->path[n] == '/'))) {
+            free(f->data);
+            memset(f, 0, sizeof(*f));
+            found = true;
+        }
+    }
+    for (int i = 0; i < FAKE_DIRS; i++) {
+        if (s_dirs[i][0] && (strcmp(s_dirs[i], path) == 0 ||
+                             (strncmp(s_dirs[i], path, n) == 0 && s_dirs[i][n] == '/'))) {
+            s_dirs[i][0] = '\0';
+            found = true;
+        }
+    }
+    return found;
+}
+
 // FatFS f_rename: FR_EXIST when dst exists, FR_NO_FILE when src is missing.
 bool sdcard_rename(const char *src, const char *dst) {
     fake_file_t *f = lookup(src);
