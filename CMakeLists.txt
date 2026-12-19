@@ -381,6 +381,7 @@ add_executable(picodeck
     src/fonts/font_8x12.c
     src/fonts/font_scientifica.c
     src/os/text_input.c
+    src/os/wifi_setup.c
     src/os/file_browser.c
     src/os/config.c
     src/os/crashlog.c

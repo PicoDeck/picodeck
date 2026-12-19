@@ -1,4 +1,5 @@
 #include "lua_bridge_internal.h"
+#include "wifi_setup.h"
 
 // ── picocalc.wifi.* ──────────────────────────────────────────────────────────
 
@@ -48,6 +49,19 @@ static int l_wifi_hasInternet(lua_State *L) {
   return 1;
 }
 
+// picocalc.wifi.isConfigured() -> true when a network is saved.
+static int l_wifi_isConfigured(lua_State *L) {
+  lua_pushboolean(L, wifi_setup_is_configured());
+  return 1;
+}
+
+// picocalc.wifi.setup() -> true when the user saved a network: the OS dialog
+// (wifi_setup.h), drawn over the app, which redraws afterwards.
+static int l_wifi_setup(lua_State *L) {
+  lua_pushboolean(L, wifi_setup_run());
+  return 1;
+}
+
 static const luaL_Reg l_wifi_lib[] = {{"isAvailable", l_wifi_isAvailable},
                                       {"connect", l_wifi_connect},
                                       {"disconnect", l_wifi_disconnect},
@@ -55,6 +69,8 @@ static const luaL_Reg l_wifi_lib[] = {{"isAvailable", l_wifi_isAvailable},
                                       {"getIP", l_wifi_getIP},
                                       {"getSSID", l_wifi_getSSID},
                                       {"hasInternet", l_wifi_hasInternet},
+                                      {"isConfigured", l_wifi_isConfigured},
+                                      {"setup", l_wifi_setup},
                                       {NULL, NULL}};
 
 

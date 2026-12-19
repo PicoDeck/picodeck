@@ -95,6 +95,33 @@ end
 
 ---
 
+#### `picocalc.wifi.isConfigured()`
+Whether a network is saved (Settings → WiFi, or `setup()` below). A fresh device has none, and then WiFi never joins on its own.
+
+- **Parameters:** None
+- **Returns:** (boolean) `true` if a network name is saved in the system settings
+
+---
+
+#### `picocalc.wifi.setup()`
+Opens the OS's WiFi dialog over the app, the same one as Settings → WiFi in the system menu: the network name (pre-filled with the saved one), then the password. On confirm it saves both to the system settings and starts joining; it returns before the join finishes, so wait for `getStatus()` to report a connection. Esc on either prompt cancels and saves nothing. The app never sees what was typed, and no requirement is needed.
+
+The dialog draws over the app's screen in the built-in font and restores the app's font and clip rect; redraw the screen once it returns.
+
+- **Parameters:** None
+- **Returns:** (boolean) `true` if the user saved a network, `false` if they cancelled
+
+```lua
+if not picocalc.wifi.isConfigured() then
+    if picocalc.wifi.setup() then
+        -- joining: wait for the connection before the first request
+    end
+    draw_screen()
+end
+```
+
+---
+
 ### WiFi and an app's own clock
 
 An app whose `app.json` sets `system_clock_khz` and does not declare the `"http"` requirement starts with WiFi disconnected: the OS takes the connection down before it changes the clock. When the app exits, however it exits, the OS starts reconnecting to the same network in the background. If WiFi was off before the launch it stays off, and if the app called `connect` or `disconnect` itself (or the user changed WiFi in the system menu) while it ran, that stands. An app that needs the network while it runs declares `"http"`, and keeps the connection across the clock change.
