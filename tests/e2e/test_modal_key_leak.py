@@ -300,3 +300,45 @@ def test_enter_held_through_the_wifi_dialog_does_not_answer_the_next(host_enter,
         assert time.monotonic() < deadline, "the second dialog did not take Enter"
         time.sleep(0.05)
     assert json.loads(cfg.read_text())["wifi_pass"] == "x"
+
+
+WIFI_SETUP_APP = """
+local pc = picocalc
+pc.sys.log("WS:READY")
+while true do
+    pc.input.update()
+    if pc.input.getButtonsPressed() & pc.input.BTN_ENTER ~= 0 then break end
+    pc.sys.sleep(16)
+end
+pc.sys.log("WS:SETUP " .. tostring(pc.wifi.setup()))
+"""
+
+
+def test_enter_held_through_the_wifi_setup_button_answers_nothing(host_enter,
+                                                                  simulator):
+    """An app's "Set up WiFi" button is Enter (the store's and System Update's
+    A): picocalc.wifi.setup() opens the dialog with it down, and its repeats
+    are press edges. Unhidden, they confirmed an empty network name."""
+    sim = simulator
+    from helpers import stage_lua_app
+    stage_lua_app(Path(sim.sd_card_path), "wifi_setup_hold", WIFI_SETUP_APP)
+    seq = sim.get_log_buffer(tail=1).get("next_seq", 0)
+    sim.launch_app("wifi_setup_hold")
+    sim.wait_for_log(r"^WS:READY$", timeout=10, since_seq=seq)
+    time.sleep(0.5)
+    host_enter.write_text("go")          # opens the dialog, and stays down
+    time.sleep(2.6)                      # past the repeats and the release
+    cfg = Path(sim.sd_card_path) / "system" / "config.json"
+    saved = cfg.read_text() if cfg.exists() else ""
+    texts = [l.get("text", "") for l in sim.get_log_lines(seq)]
+    assert "wifi_ssid" not in saved, f"the held Enter saved a network: {saved}"
+    assert not any(t.startswith("WS:SETUP") for t in texts), texts
+    # The dialog is still up and takes what is typed at it.
+    for line in ("Net", "pw"):
+        for ch in line:
+            sim.keypress(ch)
+            time.sleep(0.05)
+        sim.keypress("enter")
+        time.sleep(0.4)
+    sim.wait_for_log(r"^WS:SETUP true$", timeout=10, since_seq=seq)
+    assert json.loads(cfg.read_text()).get("wifi_ssid") == "Net"

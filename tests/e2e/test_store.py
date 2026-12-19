@@ -246,3 +246,96 @@ def test_a_failing_download_gives_up_after_its_retries(store):
     assert server.hits["asset"] == 1 + MAX_RETRIES, \
         f"{server.hits['asset']} download attempts, expected 1 + {MAX_RETRIES}"
     assert not (sd / "apps" / "storetest").exists()
+
+
+# ── No saved network (a fresh device) ──────────────────────────────────────
+# The simulator's mock WiFi is online whatever the config says, so these pin
+# it to "connecting" (set_wifi_state) for as long as the device would be
+# offline, and release the pin once a network has been set up.
+
+NOT_SET_UP = r"\[STORE\] WiFi not set up"
+SETUP = r"\[STORE\] WiFi setup"
+
+
+@pytest.fixture
+def store_unset(sim_factory, test_sd_card):
+    """As `store`, with no saved network in the system config."""
+    server = StoreServer()
+    (test_sd_card / "system").mkdir(parents=True, exist_ok=True)
+    (test_sd_card / "system" / "config.json").write_text(json.dumps({
+        "store_url": f"{server.url}/catalog.json",
+        "store_download_base": f"{server.url}/dl",
+    }))
+    sim = sim_factory(test_sd_card, test_mode=True)
+    yield sim, server, test_sd_card
+    server.stop()
+
+
+def _type_line(sim, text: str):
+    for ch in text:
+        sim.keypress(ch)
+        time.sleep(0.05)
+    _press(sim, "enter")
+    time.sleep(0.3)
+
+
+def _open_unset(sim) -> int:
+    sim.call("set_wifi_state", {"status": "connecting"})
+    seq = sim.get_log_buffer(tail=1).get("next_seq", 0)
+    sim.launch_app("store")
+    return seq
+
+
+def test_no_saved_network_offers_setup_at_once(store_unset):
+    """No 20 s wait for a join that cannot start."""
+    sim, server, _ = store_unset
+    seq = _open_unset(sim)
+    sim.wait_for_log(NOT_SET_UP, timeout=5, since_seq=seq)
+    assert server.hits["catalog"] == 0
+
+
+def test_setup_from_the_store_fetches_the_catalog(store_unset):
+    sim, server, sd = store_unset
+    seq = _open_unset(sim)
+    sim.wait_for_log(NOT_SET_UP, timeout=5, since_seq=seq)
+    _settled(sim)
+    _press(sim, "enter")
+    sim.wait_for_log(SETUP, timeout=5, since_seq=seq)
+    time.sleep(0.3)
+    _type_line(sim, "HomeNet")
+    _type_line(sim, "secret")
+    sim.call("set_wifi_state", {"status": "connected"})
+    sim.wait_for_log(CATALOG_LOADED, timeout=20, since_seq=seq)
+    cfg = json.loads((sd / "system" / "config.json").read_text())
+    assert cfg.get("wifi_ssid") == "HomeNet", cfg
+
+
+def test_cancelled_setup_returns_to_the_screen(store_unset):
+    sim, _, _ = store_unset
+    seq = _open_unset(sim)
+    sim.wait_for_log(NOT_SET_UP, timeout=5, since_seq=seq)
+    before = _settled(sim)
+    _press(sim, "enter")
+    sim.wait_for_log(SETUP, timeout=5, since_seq=seq)
+    time.sleep(0.3)
+    assert _settled(sim) != before, "the WiFi dialog did not open"
+    _press(sim, "esc")
+    assert _settled(sim) == before, "the store screen was not redrawn"
+
+
+def test_saved_network_that_never_joins_offers_change(store):
+    """A saved network that does not join (wrong password, out of range):
+    after the wait, X (Del) opens the dialog to change it."""
+    sim, server, _ = store
+    sim.call("set_wifi_state", {"status": "connecting"})
+    seq = sim.get_log_buffer(tail=1).get("next_seq", 0)
+    sim.launch_app("store")
+    time.sleep(23)  # WIFI_WAIT_MS, and a little
+    lines = [l.get("text", "") for l in sim.get_log_lines(seq)]
+    assert not any("WiFi not set up" in t for t in lines), lines
+    _settled(sim)
+    _press(sim, "del")
+    sim.wait_for_log(SETUP, timeout=5, since_seq=seq)
+    time.sleep(0.3)
+    _press(sim, "esc")
+    assert server.hits["catalog"] == 0

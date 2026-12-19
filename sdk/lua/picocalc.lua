@@ -1478,6 +1478,16 @@ function picocalc.wifi.getSSID() end
 ---@return boolean online `true` if internet is reachable
 function picocalc.wifi.hasInternet() end
 
+---Whether a network is saved in the system settings (a fresh device has none).
+---@return boolean configured
+function picocalc.wifi.isConfigured() end
+
+---Open the OS's WiFi dialog over the app (network name, then password). On
+---confirm it saves both and starts joining, returning before the join ends.
+---Redraw the screen afterwards. No requirement; the app never sees the input.
+---@return boolean saved `true` if a network was saved, `false` if cancelled
+function picocalc.wifi.setup() end
+
 -- =============================================================================
 -- picocalc.network  (HTTP client)
 -- =============================================================================

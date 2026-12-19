@@ -462,6 +462,7 @@ set(PICODECK_CORE_SOURCES
     ${PICODECK_ROOT}/third_party/miniz/miniz_tdef.c
     ${PICODECK_ROOT}/third_party/miniz/miniz_zip.c
     ${PICODECK_ROOT}/src/os/text_input.c
+    ${PICODECK_ROOT}/src/os/wifi_setup.c
     ${PICODECK_ROOT}/src/os/file_browser.c
     ${PICODECK_ROOT}/src/os/config.c
     ${PICODECK_ROOT}/src/os/clock.c
