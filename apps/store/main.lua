@@ -1244,6 +1244,15 @@ local function draw_browse()
     display.clear(BLACK)
     local tab_h = draw_tab_bar(draw_header("App Store"))
 
+    -- Firmware updates live on the Updates tab, one tab to the right: say so
+    -- here, where the store opens.
+    if fw_info then
+        local note = truncate("New firmware " .. tostring(fw_info.version) .. " - " ..
+                              pad_key(gp.PAD_R) .. ": Updates", W - 8)
+        draw_centered(tab_h + 3, note, ORANGE, BLACK)
+        tab_h = tab_h + 15
+    end
+
     -- Category filter bar
     local cat_y = tab_h + 2
     local cat_text = "< " .. CATEGORIES[category_idx] .. " >"

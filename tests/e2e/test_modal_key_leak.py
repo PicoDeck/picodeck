@@ -316,8 +316,7 @@ pc.sys.log("WS:SETUP " .. tostring(pc.wifi.setup()))
 
 def test_enter_held_through_the_wifi_setup_button_answers_nothing(host_enter,
                                                                   simulator):
-    """An app's "Set up WiFi" button is Enter (the store's and System Update's
-    A): picocalc.wifi.setup() opens the dialog with it down, and its repeats
+    """An app's "Set up WiFi" button is Enter (the store's A): picocalc.wifi.setup() opens the dialog with it down, and its repeats
     are press edges. Unhidden, they confirmed an empty network name."""
     sim = simulator
     from helpers import stage_lua_app

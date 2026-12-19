@@ -122,6 +122,29 @@ static void delete_stale(const card_bundle_t *b, char *paths, card_files_result_
     }
 }
 
+// A retired app's folder whose app.json names its id: the firmware's copy.
+static void remove_retired(const card_bundle_t *b, card_files_result_t *r) {
+    for (int i = 0; i < b->nretired; i++) {
+        const card_retired_t *ret = &b->retired[i];
+        char path[CARD_FILES_PATH_MAX + 1];
+        char quoted[96];
+        if (snprintf(path, sizeof(path), "%s/app.json", ret->dir) >= (int)sizeof(path) ||
+            snprintf(quoted, sizeof(quoted), "\"%s\"", ret->id) >= (int)sizeof(quoted))
+            continue;
+        char *json = sdcard_read_file(path, NULL);
+        bool ours = json && strstr(json, quoted) != NULL;
+        if (json)
+            umm_free(json);
+        if (!ours)
+            continue;
+        if (sdcard_delete_recursive(ret->dir))
+            r->deleted++;
+        else
+            note_failure(r, "delete", ret->dir);
+        watchdog_update();
+    }
+}
+
 bool card_files_sync(const card_bundle_t *b, card_files_result_t *r) {
     memset(r, 0, sizeof(*r));
 
@@ -151,6 +174,8 @@ bool card_files_sync(const card_bundle_t *b, card_files_result_t *r) {
 
     if (parsed && !same)
         delete_stale(b, old_paths, r);
+    if (!same)
+        remove_retired(b, r);
     if (marker)
         umm_free(marker);
 

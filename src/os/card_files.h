@@ -3,8 +3,8 @@
 // =============================================================================
 // The files the firmware owns on the SD card (issue #92)
 //
-// The App Store (/apps/store), System Update (/apps/updater) and the shared Lua
-// libraries (/system/lib) belong to the firmware: tools/card_files.py packs them
+// The App Store (/apps/store) and the shared Lua libraries (/system/lib) belong
+// to the firmware: tools/card_files.py packs them
 // into the image at build time (the generated g_card_bundle), and the boot writes
 // them to the card, before WiFi starts and before the launcher's app scan. A card
 // edit to any of them is overwritten: an app's own copy goes in /apps/.dev, a
@@ -24,6 +24,13 @@
 // last, only if all of that worked, so a failed boot is retried by the next.
 // Every write is sd_atomic_write: a power cut never leaves a file half-written.
 // Nothing here stops the boot.
+//
+// Retired apps: folders the firmware once put on the card (System Update,
+// /apps/updater, in v0.7.0 and v0.7.1; copied by hand before that). When the
+// bundle changes, each is deleted whole if its app.json names the retired id,
+// marker or not, so a card from any older firmware loses it; a folder of that
+// name holding another app, or no app.json, stays. A failure leaves the marker
+// unwritten, so the next boot tries again.
 // =============================================================================
 
 #include <stdbool.h>
@@ -39,16 +46,23 @@ typedef struct {
 } card_file_t;
 
 typedef struct {
+    const char *dir;  // "/apps/updater": no trailing slash
+    const char *id;   // the app.json id that marks it as the firmware's copy
+} card_retired_t;
+
+typedef struct {
     const char        *id;     // 64 lowercase hex chars
     const card_file_t *files;  // sorted by path
     int                count;
     const char *const *roots;  // "/apps/store/", ...: what the firmware owns
     int                nroots;
+    const card_retired_t *retired;  // apps the firmware no longer ships
+    int                   nretired;
 } card_bundle_t;
 
 typedef struct {
     int      written;    // files written this run
-    int      deleted;    // stale files removed
+    int      deleted;    // stale files and retired apps removed
     int      failed;     // writes or deletes that failed
     uint32_t bytes;      // bytes written
     char     error[96];  // the first failure, e.g. "write /apps/store/main.lua"

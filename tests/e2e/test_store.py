@@ -71,6 +71,7 @@ class StoreServer:
     APP_ZIP). hits counts "catalog" and "asset" requests."""
 
     def __init__(self):
+        self.catalog = CATALOG
         self.catalog_failures = 0
         self.asset_status = 200
         self.hits: collections.Counter = collections.Counter()
@@ -98,7 +99,7 @@ class StoreServer:
                     if fail:
                         self._send(503, b"busy", "text/plain")
                     else:
-                        self._send(200, json.dumps(CATALOG).encode(),
+                        self._send(200, json.dumps(server.catalog).encode(),
                                    "application/json")
                 elif self.path.startswith("/dl/"):
                     with server._lock:
@@ -339,3 +340,33 @@ def test_saved_network_that_never_joins_offers_change(store):
     time.sleep(0.3)
     _press(sim, "esc")
     assert server.hits["catalog"] == 0
+
+
+# ── A firmware update is noted on the Browse tab ────────────────────────────
+
+FIRMWARE = {"version": "99.0.0", "repo": "PicoDeck/picodeck", "release_tag": "v99.0.0",
+            "changelog": "A test release", "size_kb": 1500}
+
+
+def _orange_pixels(png: bytes) -> int:
+    """Pixels in the store's ORANGE (RGB565 0xFBE0), which only the firmware note
+    uses on the Browse tab."""
+    from PIL import Image
+    img = Image.open(io.BytesIO(png)).convert("RGB")
+    return sum(1 for r, g, b in img.getdata() if r > 230 and 100 < g < 150 and b < 40)
+
+
+def test_browse_notes_a_firmware_update(store):
+    """The store opens on Browse, and firmware updates live on the Updates tab:
+    a newer firmware in the catalog puts a note on Browse that points there."""
+    sim, server, _ = store
+    server.catalog = dict(CATALOG, firmware=FIRMWARE)
+    shot = _open_store(sim, server)
+    assert _orange_pixels(shot) > 50, "no firmware note on the Browse tab"
+
+
+def test_browse_has_no_note_without_a_firmware_update(store):
+    sim, server, _ = store
+    server.catalog = dict(CATALOG, firmware=dict(FIRMWARE, version="0.0.1"))
+    shot = _open_store(sim, server)
+    assert _orange_pixels(shot) == 0, "a firmware note with no newer firmware"

@@ -43,7 +43,7 @@ Only some of these are permissions. Three names change what an app may do, one c
 |------------|-------------|---------|
 | `root-filesystem` | The [sandbox](#default-sandbox) below | Read and write anywhere on the card. Relative paths and `..` are still refused |
 | `sysconfig` | `picocalc.sysconfig` is nil | `picocalc.sysconfig` (system-wide config) is registered. `get("wifi_pass")` always returns nil (write-only) |
-| `system-update` | `picocalc.sys.applyUpdate` is nil | Registered, but only for the OS's own updaters (id `net.picodeck.updater` or `net.picodeck.store`, or an app under `/system/`). It also needs `root-filesystem` to read an update under `/system` |
+| `system-update` | `picocalc.sys.applyUpdate` is nil | Registered, but only for the OS's own updater (id `net.picodeck.store`, the App Store, or an app under `/system/`). It also needs `root-filesystem` to read an update under `/system` |
 
 ### Changes behaviour: `http`
 

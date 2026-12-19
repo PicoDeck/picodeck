@@ -22,7 +22,7 @@ bool wifi_setup_run(void) {
   if (!saved_ssid)
     saved_ssid = "";
 
-  // An app opens this with Enter (the store's and System Update's A), still
+  // An app opens this with Enter (the store's A), still
   // down: hide it until released, or its repeats, fresh presses with a '\n'
   // each, answer the network prompt (src/drivers/CLAUDE.md, Hidden keys).
   kbd_hide_held();
