@@ -1,6 +1,6 @@
 // Host unit tests for src/os/card_files.c: the firmware writes the files it owns
-// (the App Store, System Update, /system/lib) to the card at boot, over the
-// in-memory SD fake. Issue #92.
+// (the App Store, /system/lib) to the card at boot, and removes the apps it
+// retired (System Update), over the in-memory SD fake. Issue #92.
 #include "card_files.h"
 #include "check.h"
 #include "fakes/sdcard_fake.h"
@@ -22,13 +22,17 @@ static const card_file_t k_files[] = {
     {"/apps/store/main.lua", k_main, sizeof(k_main) - 1},
     {"/system/lib/fonts/f.pfn", k_font, sizeof(k_font)},
 };
-static const char *const k_roots[] = {"/apps/store/", "/apps/updater/", "/system/lib/"};
+static const char *const k_roots[] = {"/apps/store/", "/apps/old/", "/system/lib/"};
+static const card_retired_t k_retired[] = {{"/apps/updater", "net.picodeck.updater"}};
 
 #define ID_A "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 #define ID_B "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
 
-static const card_bundle_t k_bundle_a = {ID_A, k_files, 3, k_roots, 3};
-static const card_bundle_t k_bundle_b = {ID_B, k_files, 3, k_roots, 3};
+static const card_bundle_t k_bundle_a = {ID_A, k_files, 3, k_roots, 3, NULL, 0};
+static const card_bundle_t k_bundle_b = {ID_B, k_files, 3, k_roots, 3, NULL, 0};
+// The same files, with System Update retired.
+static const card_bundle_t k_bundle_ra = {ID_A, k_files, 3, k_roots, 3, k_retired, 1};
+static const card_bundle_t k_bundle_rb = {ID_B, k_files, 3, k_roots, 3, k_retired, 1};
 
 static const char k_marker_a[] =
     "picodeck-card-files 1\n"
@@ -334,6 +338,77 @@ static void test_marker_write_failure_is_reported(void) {
   CHECK(has_bundle());
 }
 
+// ── Retired apps: System Update ──────────────────────────────────────────────
+
+static void put_updater(const char *id_json) {
+  sdcard_mkdir("/apps");
+  sdcard_mkdir("/apps/updater");
+  put_str("/apps/updater/app.json", id_json);
+  put_str("/apps/updater/main.lua", "return\n");
+}
+
+static bool updater_gone(void) {
+  return !sdcard_fexists("/apps/updater/app.json") && !sdcard_fexists("/apps/updater/main.lua") &&
+         !sdfake_dir_exists("/apps/updater");
+}
+
+// v0.7.0/v0.7.1 wrote System Update and listed it in the marker.
+static void test_bundle_change_removes_a_retired_app(void) {
+  sdfake_reset();
+  put_updater("{\"id\": \"net.picodeck.updater\", \"name\": \"System Update\"}");
+  card_files_result_t r;
+  CHECK(sync(&k_bundle_a, &r));  // the old firmware's bundle (marker A)
+  CHECK(sync(&k_bundle_rb, &r)); // the new firmware
+  CHECK(updater_gone());
+  CHECK_EQ_INT(r.deleted, 1);
+  CHECK_EQ_INT(r.failed, 0);
+  CHECK(has_bundle());
+}
+
+// Firmware before v0.7.0 wrote no marker; the user copied System Update by hand.
+static void test_retired_app_goes_from_a_card_with_no_marker(void) {
+  sdfake_reset();
+  put_updater("{\"id\":\"net.picodeck.updater\"}");
+  card_files_result_t r;
+  CHECK(sync(&k_bundle_ra, &r));
+  CHECK(updater_gone());
+  CHECK_EQ_INT(r.deleted, 1);
+  CHECK(has_bundle());
+}
+
+// Only the app the firmware shipped: a folder of that name holding another app stays.
+static void test_retired_folder_holding_another_app_is_kept(void) {
+  sdfake_reset();
+  put_updater("{\"id\":\"com.example.updater\"}");
+  card_files_result_t r;
+  CHECK(sync(&k_bundle_rb, &r));
+  CHECK(sdcard_fexists("/apps/updater/app.json"));
+  CHECK(sdcard_fexists("/apps/updater/main.lua"));
+  CHECK_EQ_INT(r.deleted, 0);
+}
+
+static void test_retired_folder_without_app_json_is_kept(void) {
+  sdfake_reset();
+  sdcard_mkdir("/apps");
+  sdcard_mkdir("/apps/updater");
+  put_str("/apps/updater/notes.txt", "net.picodeck.updater");
+  card_files_result_t r;
+  CHECK(sync(&k_bundle_rb, &r));
+  CHECK(sdcard_fexists("/apps/updater/notes.txt"));
+  CHECK_EQ_INT(r.deleted, 0);
+}
+
+// Like the bundle's own files: the card is checked again only when the bundle changes.
+static void test_retired_app_is_left_alone_while_the_bundle_is_the_same(void) {
+  sdfake_reset();
+  card_files_result_t r;
+  CHECK(sync(&k_bundle_ra, &r));
+  put_updater("{\"id\":\"net.picodeck.updater\"}");
+  CHECK(sync(&k_bundle_ra, &r));
+  CHECK(sdcard_fexists("/apps/updater/main.lua"));
+  CHECK_EQ_INT(r.deleted, 0);
+}
+
 int main(void) {
   test_blank_card_gets_every_file_and_the_marker();
   test_second_run_writes_nothing();
@@ -352,5 +427,10 @@ int main(void) {
   test_marker_listed_directories_are_never_deleted();
   test_feeds_the_watchdog_per_file();
   test_marker_write_failure_is_reported();
+  test_bundle_change_removes_a_retired_app();
+  test_retired_app_goes_from_a_card_with_no_marker();
+  test_retired_folder_holding_another_app_is_kept();
+  test_retired_folder_without_app_json_is_kept();
+  test_retired_app_is_left_alone_while_the_bundle_is_the_same();
   return check_report("test_card_files");
 }

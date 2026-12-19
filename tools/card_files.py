@@ -1,8 +1,7 @@
 #!/usr/bin/env python3
 """Pack the files the firmware owns on the SD card into a generated C source.
 
-The App Store, System Update and the shared Lua libraries belong to the firmware
-(issue #92): src/os/card_files.c writes them to the card at boot whenever the card's
+The App Store and the shared Lua libraries belong to the firmware (issue #92): src/os/card_files.c writes them to the card at boot whenever the card's
 copy is missing, a different size, or from another bundle. This script is the one
 list of what is bundled (BUNDLE) and turns those files into byte arrays, a path table
 and a bundle id: the SHA-256 of every path and its contents, so any change to any
@@ -23,14 +22,18 @@ from pathlib import Path
 # (repo path, card path): a directory is bundled whole, recursively.
 BUNDLE = [
     ("apps/store", "/apps/store"),
-    ("apps/updater", "/apps/updater"),
     ("system/lib", "/system/lib"),
     # Spleen is BSD 2-Clause: copies on a card ship the licence beside the font.
     ("sdk/fonts/spleen/LICENSE", "/system/lib/fonts/spleen-LICENSE"),
 ]
 
 # What the firmware owns on the card: card_files.c writes and deletes only below these.
-ROOTS = ("/apps/store/", "/apps/updater/", "/system/lib/")
+ROOTS = ("/apps/store/", "/system/lib/")
+
+# Apps the firmware once put on the card and now removes: (folder, app.json id). The
+# boot after a bundle change deletes the folder whole when its app.json names the id.
+# System Update was bundled in v0.7.0 and v0.7.1; the App Store installs firmware.
+RETIRED = [("/apps/updater", "net.picodeck.updater")]
 
 # SD_ATOMIC_PATH_MAX (src/os/sd_atomic.h) is 192 with the ".tmp"/".bak" suffix.
 MAX_PATH = 150
@@ -97,11 +100,14 @@ def render_c(files: list[tuple[str, bytes]], bid: str) -> str:
         out.append(f'    {{"{path}", f{i}, {len(data)}u}},\n')
     out.append("};\n\nstatic const char *const s_roots[] = {\n")
     out.extend(f'    "{r}",\n' for r in ROOTS)
+    out.append("};\n\nstatic const card_retired_t s_retired[] = {\n")
+    out.extend(f'    {{"{d}", "{i}"}},\n' for d, i in RETIRED)
     out.append("};\n\n")
     out.append("const card_bundle_t g_card_bundle = {\n"
                f'    "{bid}",\n'
                f"    s_files,\n    {len(files)},\n"
-               f"    s_roots,\n    {len(ROOTS)},\n}};\n")
+               f"    s_roots,\n    {len(ROOTS)},\n"
+               f"    s_retired,\n    {len(RETIRED)},\n}};\n")
     return "".join(out)
 
 

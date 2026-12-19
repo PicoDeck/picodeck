@@ -1,5 +1,5 @@
-"""tools/card_files.py packs the App Store, System Update and /system/lib into the
-firmware (issue #92). Run: python3 -m pytest tests/unit/test_card_files_gen.py -v
+"""tools/card_files.py packs the App Store and /system/lib into the firmware
+(issue #92), and lists the apps it once shipped and now removes (RETIRED). Run: python3 -m pytest tests/unit/test_card_files_gen.py -v
 
 The firmware writes these files to the card at boot (src/os/card_files.c), so what
 the generator emits must be exactly the repo's files, byte for byte, under the card
@@ -24,9 +24,11 @@ SCRIPT = ROOT / "tools" / "card_files.py"
 STUB_HEADER = """#pragma once
 #include <stdint.h>
 typedef struct { const char *path; const uint8_t *data; uint32_t len; } card_file_t;
+typedef struct { const char *dir; const char *id; } card_retired_t;
 typedef struct {
     const char *id; const card_file_t *files; int count;
     const char *const *roots; int nroots;
+    const card_retired_t *retired; int nretired;
 } card_bundle_t;
 """
 
@@ -41,15 +43,14 @@ def repo_root():
 
 @pytest.fixture
 def tmp_repo(tmp_path):
-    """The four bundled sources, small."""
+    """The three bundled sources, small."""
     r = tmp_path / "repo"
     files = {
         "apps/store/app.json": b'{"id":"net.picodeck.store"}',
         "apps/store/main.lua": b"return\n",
         "apps/store/icon.png": bytes(range(256)),
-        "apps/updater/app.json": b'{"id":"net.picodeck.updater"}',
-        "apps/updater/main.lua": b"",
         "system/lib/download.lua": b"return {}\n",
+        "system/lib/empty.lua": b"",
         "system/lib/fonts/f.pfn": b"\x00\x01\x02",
         "sdk/fonts/spleen/LICENSE": b"BSD 2-Clause\n",
     }
@@ -86,21 +87,36 @@ def parse_c(text: str) -> dict:
     return out
 
 
-def test_bundle_is_the_four_sources():
+def test_bundle_is_the_three_sources():
     assert gen.BUNDLE == [
         ("apps/store", "/apps/store"),
-        ("apps/updater", "/apps/updater"),
         ("system/lib", "/system/lib"),
         ("sdk/fonts/spleen/LICENSE", "/system/lib/fonts/spleen-LICENSE"),
     ]
-    assert gen.ROOTS == ("/apps/store/", "/apps/updater/", "/system/lib/")
+    assert gen.ROOTS == ("/apps/store/", "/system/lib/")
+
+
+def test_system_update_is_retired():
+    """System Update (/apps/updater) was bundled in v0.7.0 and v0.7.1, and copied
+    by hand before that: the firmware now removes it (the App Store updates)."""
+    assert gen.RETIRED == [("/apps/updater", "net.picodeck.updater")]
+    assert not (ROOT / "apps" / "updater").exists()
+
+
+def test_rendered_c_lists_the_retired_apps(tmp_repo, tmp_path):
+    out = tmp_path / "c.c"
+    run_cli(tmp_repo, out)
+    text = out.read_text()
+    assert '{"/apps/updater", "net.picodeck.updater"},' in text
+    assert re.search(r"s_roots,\n    2,\n    s_retired,\n    1,\n\};", text)
 
 
 def test_real_bundle_is_exactly_the_repo_files(repo_root):
     files = gen.collect(repo_root)
     paths = [p for p, _ in files]
     assert paths == sorted(paths)
-    assert "/apps/store/main.lua" in paths and "/apps/updater/main.lua" in paths
+    assert "/apps/store/main.lua" in paths
+    assert not any(p.startswith("/apps/updater") for p in paths)
     assert "/system/lib/download.lua" in paths and "/system/lib/fonts/spleen-5x8.pfn" in paths
     assert "/system/lib/fonts/spleen-LICENSE" in paths
     for card, data in files:
@@ -109,7 +125,7 @@ def test_real_bundle_is_exactly_the_repo_files(repo_root):
     # every file under the bundled directories, none left out
     on_disk = sorted(
         "/" + p.relative_to(repo_root).as_posix()
-        for rel in ("apps/store", "apps/updater", "system/lib")
+        for rel in ("apps/store", "system/lib")
         for p in (repo_root / rel).rglob("*") if p.is_file() and not p.name.startswith("."))
     assert sorted(p for p in paths if not p.endswith("spleen-LICENSE")) == on_disk
 
@@ -140,7 +156,7 @@ def test_rendered_c_compiles_cleanly(tmp_repo, tmp_path):
 def test_empty_file_is_bundled_with_length_zero(tmp_repo, tmp_path):
     out = tmp_path / "c.c"
     run_cli(tmp_repo, out)
-    assert parse_c(out.read_text())["/apps/updater/main.lua"] == b""
+    assert parse_c(out.read_text())["/system/lib/empty.lua"] == b""
 
 
 def test_id_is_stable_and_changes_with_one_byte(tmp_repo):
@@ -192,6 +208,6 @@ def test_non_ascii_path_is_refused(tmp_repo):
 
 
 def test_missing_source_is_refused(tmp_repo):
-    shutil.rmtree(tmp_repo / "apps/updater")
-    with pytest.raises(SystemExit, match="card_files: .*apps/updater"):
+    shutil.rmtree(tmp_repo / "apps/store")
+    with pytest.raises(SystemExit, match="card_files: .*apps/store"):
         gen.collect(tmp_repo)
