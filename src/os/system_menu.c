@@ -22,8 +22,8 @@
 #include "os_overlay.h"
 #include "screenshot.h"
 #include "sim_hooks.h"
-#include "text_input.h"
 #include "tz_picker.h"
+#include "wifi_setup.h"
 #include "ui.h"
 
 #include "lauxlib.h"
@@ -195,30 +195,6 @@ static int build_items(flat_item_t *items, menu_page_t page, bool has_exit,
     items[count++] = (flat_item_t){ITEM_DEV_MODE, 0};
   }
   return count;
-}
-
-// ── WiFi helpers
-// ──────────────────────────────────────────────────────────────
-
-static void run_wifi_config(void) {
-  char ssid[CONFIG_VAL_MAX];
-  char pass[CONFIG_VAL_MAX];
-
-  const char *saved_ssid = config_get("wifi_ssid");
-  if (!saved_ssid)
-    saved_ssid = "";
-
-  if (!text_input_show("WiFi Settings", "Network (SSID):", saved_ssid, ssid,
-                       sizeof(ssid)))
-    return;
-
-  if (!text_input_show("WiFi Settings", "Password:", "", pass, sizeof(pass)))
-    return;
-
-  config_set("wifi_ssid", ssid);
-  config_set("wifi_pass", pass);
-  config_save();
-  wifi_connect(ssid, pass);
 }
 
 // ── Panel drawing
@@ -1267,7 +1243,7 @@ static bool menu_loop(lua_State *L, int context) {
             if (ssid && ssid[0])
               wifi_connect(ssid, pass ? pass : "");
             else
-              run_wifi_config(); // no saved credentials, prompt
+              wifi_setup_run(); // no saved credentials, prompt
           }}
           need_bg_restore = true;
           need_redraw = true;
@@ -1275,7 +1251,7 @@ static bool menu_loop(lua_State *L, int context) {
         break;
       case ITEM_WIFI_SETTINGS:
         if (wifi_is_available()) {
-          run_wifi_config();
+          wifi_setup_run();
           need_bg_restore = true;
           need_redraw = true;
         }

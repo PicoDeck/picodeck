@@ -11,6 +11,7 @@ local ui = picocalc.ui
 local zip = picocalc.zip
 local crypto = picocalc.crypto
 local gp = picocalc.gamepad
+local wifi = picocalc.wifi
 
 -- The key bound to a gamepad button, for hints (read at draw time).
 local function pad_key(btn) return gp.getLabel(btn) or "?" end
@@ -233,6 +234,20 @@ local function online()
     return net.getStatus() == net.kStatusConnected
 end
 
+-- No network saved (a fresh device): a join can never start, so nothing
+-- waits for one; the no-WiFi screen offers the OS's WiFi dialog instead.
+local function wifi_unset()
+    return wifi.isAvailable() and not wifi.isConfigured() and not online()
+end
+
+-- The saved network's name, for "Couldn't connect to <name>".
+local function saved_ssid()
+    local name = picocalc.sysconfig and picocalc.sysconfig.get("wifi_ssid")
+    if not name or name == "" then return nil end
+    if #name > 24 then name = name:sub(1, 23) .. "~" end
+    return name
+end
+
 -- Rejoin the saved network if WiFi is down (a no-op while joining or up).
 local function wifi_up()
     if not online() then net.setEnabled(true) end
@@ -243,6 +258,11 @@ end
 -- the delay. Replaces any step already waiting.
 local function run_online(fn, delay_ms, on_timeout)
     delay_ms = delay_ms or 0
+    if wifi_unset() then
+        deferred = nil
+        if on_timeout then on_timeout() end
+        return
+    end
     if delay_ms <= 0 and online() then
         deferred = nil
         fn()
@@ -485,6 +505,10 @@ end
 
 local function no_wifi()
     catalog_err = "WiFi not connected"
+    if wifi_unset() then
+        catalog_err = "WiFi not set up"
+        sys.log("[STORE] WiFi not set up")
+    end
     if current_screen == SCR_LOADING then current_screen = SCR_NO_WIFI end
     invalidate()
 end
@@ -1178,12 +1202,42 @@ end
 local function draw_no_wifi()
     display.clear(BLACK)
     ui.drawHeader("App Store")
-    draw_centered(120, "WiFi not connected", RED, BLACK)
-    draw_centered(145, "Configure WiFi credentials", GRAY, BLACK)
-    draw_centered(160, "in system settings first.", GRAY, BLACK)
-    draw_centered(195, pad_key(gp.PAD_A) .. ": Retry", CYAN, BLACK)
-    ui.drawFooter("ESC: Exit", pad_key(gp.PAD_A) .. ": Retry")
+    local a, x = pad_key(gp.PAD_A), pad_key(gp.PAD_X)
+    if not wifi.isAvailable() then
+        -- No radio: nothing to set up.
+        draw_centered(120, "WiFi not connected", RED, BLACK)
+        draw_centered(195, a .. ": Retry", CYAN, BLACK)
+        ui.drawFooter("ESC: Exit", a .. ": Retry")
+    elseif not wifi.isConfigured() then
+        draw_centered(120, "WiFi isn't set up yet", RED, BLACK)
+        draw_centered(145, "Connect to a network to browse", GRAY, BLACK)
+        draw_centered(160, "and install apps.", GRAY, BLACK)
+        draw_centered(195, a .. ": Set up WiFi", CYAN, BLACK)
+        ui.drawFooter("ESC: Exit", a .. ": Set up WiFi")
+    else
+        local name = saved_ssid()
+        draw_centered(120, name and ("Couldn't connect to " .. name)
+                      or "WiFi not connected", RED, BLACK)
+        draw_centered(145, "Check the network is in range", GRAY, BLACK)
+        draw_centered(160, "and the password is right.", GRAY, BLACK)
+        draw_centered(195, a .. ": Retry", CYAN, BLACK)
+        draw_centered(211, x .. ": Change WiFi", CYAN, BLACK)
+        ui.drawFooter("ESC: Exit", a .. ":Retry  " .. x .. ":WiFi")
+    end
     display.flush()
+end
+
+-- The OS's WiFi dialog (network name, then password). Once a network is
+-- saved, fetch the catalog: run_online waits for the join.
+local function setup_wifi()
+    sys.log("[STORE] WiFi setup")
+    local saved = wifi.setup()
+    invalidate()  -- the dialog drew over the screen
+    if saved then
+        deferred = nil
+        catalog_attempts = 0
+        fetch_catalog()
+    end
 end
 
 local function draw_browse()
@@ -1556,6 +1610,11 @@ local function handle_input()
 
     -- A or Enter: select item
     if nav & gp.PAD_A ~= 0 then
+        if current_screen == SCR_NO_WIFI and wifi.isAvailable()
+           and not wifi.isConfigured() then
+            setup_wifi()
+            return
+        end
         if current_screen == SCR_NO_WIFI
            or (current_screen == SCR_BROWSE and not catalog) then
             deferred = nil  -- this replaces a retry that was waiting
@@ -1618,9 +1677,11 @@ local function handle_input()
         end
     end
 
-    -- X (Del by default): remove
+    -- X (Del by default): remove; on the no-WiFi screen, change the network
     if nav & gp.PAD_X ~= 0 then
-        if current_screen == SCR_DETAIL and detail_app then
+        if current_screen == SCR_NO_WIFI and wifi.isAvailable() then
+            setup_wifi()
+        elseif current_screen == SCR_DETAIL and detail_app then
             if detail_app.removable ~= false then
                 local status = get_app_status(detail_app)
                 if status == "installed" or status == "update" then
