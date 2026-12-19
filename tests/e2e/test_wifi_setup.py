@@ -62,3 +62,13 @@ def test_cancel_saves_nothing(simulator):
     lines = [l.get("text", "") for l in sim.get_log_lines(seq)]
     assert lines.count("CFG false") == 2, lines
     assert "wifi_ssid" not in _config(sim)
+
+
+def test_an_empty_network_name_saves_nothing(simulator):
+    """Enter on an empty name is a cancel: saving "" would leave WiFi unable
+    to join, or wipe a working network from Change WiFi."""
+    sim = simulator
+    seq = _launch(sim)
+    sim.keypress("enter")
+    sim.wait_for_log(r"^SETUP false$", timeout=10, since_seq=seq)
+    assert "wifi_ssid" not in _config(sim)

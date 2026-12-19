@@ -104,7 +104,7 @@ Whether a network is saved (Settings → WiFi, or `setup()` below). A fresh devi
 ---
 
 #### `picocalc.wifi.setup()`
-Opens the OS's WiFi dialog over the app, the same one as Settings → WiFi in the system menu: the network name (pre-filled with the saved one), then the password. On confirm it saves both to the system settings and starts joining; it returns before the join finishes, so wait for `getStatus()` to report a connection. Esc on either prompt cancels and saves nothing. The app never sees what was typed, and no requirement is needed.
+Opens the OS's WiFi dialog over the app, the same one as Settings → WiFi in the system menu: the network name (pre-filled with the saved one), then the password. On confirm it saves both to the system settings and starts joining; it returns before the join finishes, so wait for `getStatus()` to report a connection. Esc on either prompt, or an empty network name, cancels and saves nothing; a key held as it opens (the Enter that pressed your button) is ignored until released. The app never sees what was typed, and no requirement is needed.
 
 The dialog draws over the app's screen in the built-in font and restores the app's font and clip rect; redraw the screen once it returns.
 
