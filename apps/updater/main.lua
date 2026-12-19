@@ -8,6 +8,7 @@ local net = picocalc.network
 local fs = picocalc.fs
 local ui = picocalc.ui
 local gp = picocalc.gamepad
+local wifi = picocalc.wifi
 
 -- The key bound to a gamepad button, for hints (read at draw time).
 local function pad_key(btn) return gp.getLabel(btn) or "?" end
@@ -183,19 +184,47 @@ local function parse_url(url)
     return host, port, ssl, path
 end
 
+-- ── WiFi ────────────────────────────────────────────────────────────────────
+
+local WIFI_WAIT_MS = 20000  -- for a join to finish before giving up
+local wifi_wait_until = nil -- set while SCR_CHECKING waits for a join
+
+local function online()
+    return net.getStatus() == net.kStatusConnected
+end
+
+-- No network saved (a fresh device): a join can never start, so A opens the
+-- OS's WiFi dialog instead of checking.
+local function wifi_unset()
+    return wifi.isAvailable() and not wifi.isConfigured() and not online()
+end
+
+local function wifi_failed()
+    wifi_wait_until = nil
+    error_msg = "WiFi not connected"
+    sys.log("UPDATER: " .. error_msg)
+    ui.toast(error_msg, ui.TOAST_ERROR)
+    current_screen = SCR_MAIN
+end
+
 -- ── Network: Check for updates ──────────────────────────────────────────────
 
 local function check_for_update()
     current_screen = SCR_CHECKING
 
-    local status = net.getStatus()
-    if status ~= net.kStatusConnected then
-        error_msg = "WiFi not connected"
-        sys.log("UPDATER: " .. error_msg)
-        ui.toast(error_msg, ui.TOAST_ERROR)
-        current_screen = SCR_MAIN
+    if not online() then
+        if wifi_unset() or not wifi.isAvailable() then
+            wifi_failed()
+        else
+            -- A saved network still joining (the launcher starts the join
+            -- as the app launches) or down: wait for it; the main loop
+            -- checks once it is up.
+            net.setEnabled(true)
+            wifi_wait_until = sys.getTimeMs() + WIFI_WAIT_MS
+        end
         return
     end
+    wifi_wait_until = nil
 
     local conn = net.http.new(GH_API_HOST, 443, true)
     if not conn then
@@ -767,10 +796,16 @@ local function draw_main()
     display.drawText(8, 50, "Current firmware:", GRAY, BLACK)
     display.drawText(8, 66, "  Version " .. ver, WHITE, BLACK)
 
-    draw_centered(110, "Press " .. pad_key(gp.PAD_A) .. " to check", CYAN, BLACK)
-    draw_centered(126, "for updates", CYAN, BLACK)
-
-    ui.drawFooter("ESC: Exit", "")
+    local a, x = pad_key(gp.PAD_A), pad_key(gp.PAD_X)
+    if wifi_unset() then
+        draw_centered(110, "WiFi isn't set up yet", YELLOW, BLACK)
+        draw_centered(126, a .. ": Set up WiFi", CYAN, BLACK)
+        ui.drawFooter("ESC: Exit", a .. ": Set up WiFi")
+    else
+        draw_centered(110, "Press " .. a .. " to check", CYAN, BLACK)
+        draw_centered(126, "for updates", CYAN, BLACK)
+        ui.drawFooter("ESC: Exit", wifi.isAvailable() and (x .. ": WiFi") or "")
+    end
     display.flush()
 end
 
@@ -778,7 +813,8 @@ local function draw_checking()
     display.clear(BLACK)
     ui.drawHeader("System Update")
     ui.drawSpinner(W / 2, 140, 12, frame)
-    draw_centered(165, "Checking for updates...", WHITE, BLACK)
+    draw_centered(165, wifi_wait_until and "Waiting for WiFi..."
+                  or "Checking for updates...", WHITE, BLACK)
     ui.drawFooter("ESC: Cancel", "")
     display.flush()
 end
@@ -903,11 +939,24 @@ while true do
             download_file = nil
         end
 
+        wifi_wait_until = nil
         if current_screen == SCR_MAIN then
             return -- exit app
         else
             current_screen = SCR_MAIN
         end
+    end
+
+    -- The OS's WiFi dialog: A with no network saved, X (Del) to change it.
+    -- Once a network is saved, check (waiting for the join).
+    local wants_setup = current_screen == SCR_MAIN and wifi.isAvailable() and
+        ((nav & gp.PAD_A ~= 0 and wifi_unset()) or nav & gp.PAD_X ~= 0)
+    if wants_setup then
+        sys.log("UPDATER: WiFi setup")
+        local saved = wifi.setup()
+        last_screen = nil  -- the dialog drew over the screen
+        nav = 0
+        if saved then check_for_update() end
     end
 
     -- A or Enter: the action of each screen
@@ -928,6 +977,15 @@ while true do
             end
         elseif current_screen == SCR_UP_TO_DATE then
             start_download()
+        end
+    end
+
+    -- Waiting for WiFi before the check
+    if wifi_wait_until and current_screen == SCR_CHECKING then
+        if online() then
+            check_for_update()
+        elseif sys.getTimeMs() >= wifi_wait_until then
+            wifi_failed()
         end
     end
 
