@@ -358,7 +358,9 @@ def _orange_pixels(png: bytes) -> int:
 
 def test_browse_notes_a_firmware_update(store):
     """The store opens on Browse, and firmware updates live on the Updates tab:
-    a newer firmware in the catalog puts a note on Browse that points there."""
+    a newer firmware in the catalog puts a note on Browse that points there.
+    CI builds the simulator without tags, so its version is a commit hash
+    ("583b65b"): the store counts that as 0.0.0, not as 583.65."""
     sim, server, _ = store
     server.catalog = dict(CATALOG, firmware=FIRMWARE)
     shot = _open_store(sim, server)
@@ -367,6 +369,6 @@ def test_browse_notes_a_firmware_update(store):
 
 def test_browse_has_no_note_without_a_firmware_update(store):
     sim, server, _ = store
-    server.catalog = dict(CATALOG, firmware=dict(FIRMWARE, version="0.0.1"))
+    server.catalog = dict(CATALOG, firmware=dict(FIRMWARE, version="0.0.0"))
     shot = _open_store(sim, server)
     assert _orange_pixels(shot) == 0, "a firmware note with no newer firmware"

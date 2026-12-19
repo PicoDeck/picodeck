@@ -433,6 +433,10 @@ local function compute_updates()
     -- Check firmware update
     if catalog.firmware and catalog.firmware.version then
         local local_ver = sys.getVersion()
+        -- A build without tags names itself by a commit hash ("583b65b"),
+        -- whose digit runs would compare as a random version: count it as
+        -- 0.0.0, so a release is offered, as to any dev build.
+        if not local_ver:match("^v?%d+%.%d+") then local_ver = "0.0.0" end
         if version_newer(catalog.firmware.version, local_ver) then
             fw_info = catalog.firmware
         else
