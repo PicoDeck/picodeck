@@ -91,6 +91,11 @@ def test_store_is_only_there_while_it_holds_keys(simulator):
     code = """
     local pc = picocalc
     local function free() return pc.sys.getMemInfo().psram_free end
+    -- Hold one getMemInfo() table so its key strings stay interned: each
+    -- call otherwise re-creates them after a collection, and whether that
+    -- opens a new small-pool slab (8 KB on the host) depends on how full the
+    -- last one is, which any name added to the bridge moves.
+    local keep = pc.sys.getMemInfo()
     collectgarbage(); collectgarbage()
     local before = free()
     pc.config.get("nothing_here")
@@ -99,7 +104,8 @@ def test_store_is_only_there_while_it_holds_keys(simulator):
     pc.config.set("k", "v")
     collectgarbage(); collectgarbage()
     local after_set = free()
-    pc.sys.log("COST " .. (before - after_get) .. " " .. (after_get - after_set))
+    pc.sys.log("COST " .. (before - after_get) .. " " .. (after_get - after_set)
+               .. " " .. #tostring(keep))
     """
     stage_lua_app(sim.sd_card_path, "cfg_cost", code)
     def launcher_free():
