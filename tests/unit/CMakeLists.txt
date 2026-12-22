@@ -326,6 +326,13 @@ picodeck_unit_test(test_guest_slot SOURCES ${SRC}/os/guest_slot.c
                 ${PICODECK_ROOT}/third_party/miniz/miniz_tdef.c
                 INCLUDES ${PICODECK_ROOT}/third_party/miniz
                 ${CMAKE_BINARY_DIR}/generated/miniz)
+# The order of an install's flash writes, over a fake flash with power cuts.
+picodeck_unit_test(test_guest_write SOURCES ${SRC}/os/guest_write.c ${SRC}/os/guest_slot.c
+                ${PICODECK_ROOT}/third_party/miniz/miniz.c
+                ${PICODECK_ROOT}/third_party/miniz/miniz_tinfl.c
+                ${PICODECK_ROOT}/third_party/miniz/miniz_tdef.c
+                INCLUDES ${PICODECK_ROOT}/third_party/miniz
+                ${CMAKE_BINARY_DIR}/generated/miniz)
 # The firmware sample mixer (sound.c): sample/player lifetimes and slots.
 picodeck_unit_test(test_sound SOURCES ${SRC}/drivers/sound.c ${SRC}/drivers/wav.c
                 ${SD_FAKE} INCLUDES ${SD_INCLUDES})
