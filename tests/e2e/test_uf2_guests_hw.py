@@ -14,7 +14,7 @@ that was installed there has to be installed again, and the test guest stays
 in it (nothing removes an installed guest). A reset in the middle of an
 install, the reset button and power need hands: they are not here.
 
-test_the_checker_accepts_them runs without a device.
+test_the_checker_accepts_them and test_psram_verdict run without a device.
 """
 
 from __future__ import annotations
@@ -308,6 +308,64 @@ T.done()
 """
 
 
+PSRAM_KNOWN_MAX = 32
+
+
+def psram_verdict(text: str) -> tuple[bool, int]:
+    """(acceptable, bad bytes) from the `psram` command's output.
+
+    In QPI mode some units misread a few bytes at the end of a 1 KB page, with
+    one extra bit set; firmware from before guests does it too, and it comes
+    and goes between sweeps. So exactly that, in small numbers, is no damage
+    by a guest. The device prints only the first few mismatches, hence the
+    limit on the total as well."""
+    if "[PSRAM] integrity OK" in text:
+        return True, 0
+    total = re.search(r"integrity FAIL: (\d+) bad bytes", text)
+    bad = int(total[1]) if total else 0
+    seen = [[int(v, 16) for v in m] for m in
+            re.findall(r"mismatch @(\w+) exp (\w\w) got (\w\w)\b", text)]
+    known = all(addr & 0x3FF in (0x3FD, 0x3FE) and got != exp
+                and got in (exp | 0x40, exp | 0x04) for addr, exp, got in seen)
+    ok = (re.search(r"\[PSRAM\] mode=qpi\b", text, re.I) is not None
+          and 0 < bad <= PSRAM_KNOWN_MAX
+          and 0 < len(seen) == text.count("mismatch")  # none unreadable
+          and known)
+    return ok, bad
+
+
+def psram_text(*mismatches: str, total: int | None = None, mode: str = "qpi") -> str:
+    lines = [f"[PSRAM] mode={mode}", "[PSRAM] spi_clock=33333 kHz"]
+    lines += [f"[PSRAM]   mismatch @{m}" for m in mismatches]
+    n = len(mismatches) if total is None else total
+    lines.append(f"[PSRAM] integrity FAIL: {n} bad bytes, first at 0583FE" if n
+                 else "[PSRAM] integrity OK")
+    return "\n".join(lines)
+
+
+KNOWN = ("0583FE exp A3 got E3", "1323FD exp 58 got 5C")
+
+
+@pytest.mark.parametrize("text, expected", [
+    (psram_text(), (True, 0)),
+    (psram_text(*KNOWN), (True, 2)),
+    (psram_text(*KNOWN, total=32), (True, 32)),
+    (psram_text(*KNOWN, total=33), (False, 33)),
+    (psram_text(*KNOWN, "0583FC exp A3 got E3"), (False, 3)),   # address
+    (psram_text(*KNOWN, "0583FE exp A3 got AB"), (False, 3)),   # another bit
+    (psram_text(*KNOWN, "0583FE exp A3 got E7"), (False, 3)),   # two bits
+    (psram_text(*KNOWN, "0583FE exp E3 got A3"), (False, 3)),   # bit cleared
+    (psram_text(*KNOWN, "0583FE exp A3 g"), (False, 3)),        # cut short
+    (psram_text(total=5), (False, 5)),                          # none printed
+    (psram_text(*KNOWN, mode="serial"), (False, 2)),
+    ("[PSRAM] mode=none", (False, 0)),
+    ("", (False, 0)),
+], ids=["ok", "known", "most", "too_many", "address", "bit", "two_bits", "cleared",
+        "cut", "no_lines", "serial", "none", "no_output"])
+def test_psram_verdict(text, expected):
+    assert psram_verdict(text) == expected
+
+
 def assert_healthy(target, crashlog: str):
     """SD card, both PSRAMs, an app, no crash, and the protection lifted."""
     st = target.status()
@@ -317,7 +375,11 @@ def assert_healthy(target, crashlog: str):
     assert target.crash_evidence()["crashlog"] == crashlog, "a crash was logged"
     # Its last line comes after a second or two of silence.
     text = "\n".join(target.pm.do_command_hardware("psram", target.port, 20.0, idle=6.0))
-    assert "integrity OK" in text, text
+    ok, bad = psram_verdict(text)
+    assert ok, f"mainboard PSRAM: {text or 'no reply'}"
+    if bad:
+        print(f"NOTE: mainboard PSRAM: {bad} byte(s) misread at a page's end, "
+              "the known fault that is not the guest's")
     if not getattr(S, "health_pushed", False):
         target.stage_lua_app("uf2_health", HEALTH_APP, id=HEALTH_ID)
         S.health_pushed = True
