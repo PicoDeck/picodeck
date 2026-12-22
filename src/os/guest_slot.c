@@ -19,7 +19,7 @@ static uint32_t record_crc(const guest_record_t *rec) {
 
 bool guest_record_make(guest_record_t *rec, const char *path, uint32_t seq,
                        uint32_t file_size, uint32_t mtime, uint32_t image_len,
-                       uint32_t image_crc, uint32_t flags) {
+                       uint32_t image_crc, uint32_t file_crc, uint32_t flags) {
     memset(rec, 0xFF, sizeof *rec); // erased, so invalid, if the path is too long
     size_t n = strlen(path);
     if (n >= GUEST_PATH_MAX) return false;
@@ -34,6 +34,7 @@ bool guest_record_make(guest_record_t *rec, const char *path, uint32_t seq,
     rec->flags = flags;
     memset(rec->path, 0, sizeof rec->path);
     memcpy(rec->path, path, n);
+    rec->file_crc = file_crc;
     rec->crc = record_crc(rec);
     return true;
 }
@@ -71,12 +72,6 @@ guest_match_t guest_record_match(const guest_record_t *rec, const char *path,
     return rec->mtime == mtime ? GUEST_MATCH_FILE : GUEST_MATCH_NONE;
 }
 
-bool guest_record_has_image(const guest_record_t *rec, uint32_t image_len,
-                            uint32_t image_crc) {
-    return guest_record_valid(rec) && rec->image_len == image_len &&
-           rec->image_crc == image_crc;
-}
-
 // Whether a was installed after b.
 static bool seq_newer(uint32_t a, uint32_t b) {
     return (int32_t)(a - b) > 0;
@@ -86,20 +81,17 @@ bool guest_record_saves(const guest_record_t *rec) {
     return guest_record_valid(rec) && (rec->flags & GUEST_FLAG_SAVES);
 }
 
-bool guest_record_xip_words(const guest_record_t *rec, uint32_t *mode,
-                            uint32_t *clkdiv) {
-    if (!guest_record_saves(rec)) return false;
-    *mode = rec->flags >> 8 & 0xffu;
-    *clkdiv = rec->flags >> 16 & 0xffu;
-    return true;
+uint32_t guest_record_patch(const guest_record_t *rec) {
+    return guest_record_saves(rec) ? rec->flags >> 8 & 0xffu : 0;
 }
 
 bool guest_record_is_program(const guest_record_t *rec, const char *path,
-                             uint32_t image_len, uint32_t image_crc,
-                             guest_match_t match) {
-    return guest_record_has_image(rec, image_len, image_crc) &&
-           same_path(rec->path, path) &&
-           (match != GUEST_MATCH_NONE || guest_record_saves(rec));
+                             uint32_t file_crc, guest_match_t match) {
+    if (!guest_record_valid(rec) || !same_path(rec->path, path)) return false;
+    bool saves = guest_record_saves(rec);
+    // Every record of a program that saves has the sum, even if it is 0.
+    uint32_t was = saves || rec->file_crc ? rec->file_crc : rec->image_crc;
+    return was == file_crc && (saves || match != GUEST_MATCH_NONE);
 }
 
 guest_loss_t guest_slot_loss(const guest_record_t *rec, const char *path) {

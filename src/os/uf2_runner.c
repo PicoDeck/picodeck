@@ -26,10 +26,15 @@
 #define TITLE "Cannot run UF2 program:"
 #define READ_CHUNK (32u * 1024u)
 
+// So a record can hold any path the launcher has ("/" and the NUL included).
+_Static_assert(sizeof(((app_entry_t *)0)->path) +
+                   sizeof(((app_entry_t *)0)->main_file) <= GUEST_PATH_MAX,
+               "guest_record_t.path");
+
 // One allocation: the runner is on the launcher's 4 KB main stack.
 typedef struct {
     uf2_plan_t plan;
-    char path[200];
+    char path[GUEST_PATH_MAX];
     guest_record_t recs[GUEST_SLOT_COUNT];
     guest_record_t rec;  // the new one
     int slot;            // where this program is, or would go
@@ -88,24 +93,24 @@ static uf2_err_t load(job_t *job, uint32_t size, uint8_t *image, uint32_t cap,
 
 // With the file checked, and its image as it would be written in PSRAM.
 static bool start(const app_entry_t *app, job_t *job, const sdcard_stat_t *st,
-                  uint8_t *image, uint32_t cap) {
+                  const uint8_t *image) {
     const guest_record_t *old = &job->recs[job->slot];
-    bool there = guest_image_in_slot(&job->made, image, cap, old, job->path,
-                                     job->match);
-    watchdog_update();
+#ifndef PICODECK_SIMULATOR
+    if (job->made.there)
+        guest_boot_request(job->slot);
+#endif
     if (!guest_record_make(&job->rec, job->path, guest_next_seq(job->recs),
                            st->size, guest_mtime(st), job->made.len,
-                           job->made.crc, guest_image_flags(&job->made))) {
+                           job->made.crc, job->made.file_crc,
+                           guest_image_flags(&job->made))) {
         refuse(app, "The path of this file is too long.", job->path);
         return false;
     }
 #ifdef PICODECK_SIMULATOR
-    (void)there;
+    (void)old;
     refuse(app, "This program is fine, but starting it needs hardware", job->path);
     return false;
 #else
-    if (there)
-        guest_boot_request(job->slot);
     const uf2_ask_t ask = {
         .name = app->name,
         .exfat = sdcard_is_exfat(),
@@ -172,8 +177,9 @@ static bool run_checked(const app_entry_t *app, job_t *job) {
         if (err == UF2_OK && read_ok) {
             uint32_t mode, clkdiv;
             guest_xip_words(&mode, &clkdiv);
-            err = guest_image_adapt(&job->made, image, job->plan.image_len, cap,
-                                    job->slot, mode, clkdiv);
+            err = guest_image_prepare(&job->made, image, job->plan.image_len, cap,
+                                      job->slot, mode, clkdiv,
+                                      &job->recs[job->slot], job->path, job->match);
         }
         watchdog_update();
         // An image with gaps is larger than its file's data.
@@ -183,7 +189,7 @@ static bool run_checked(const app_entry_t *app, job_t *job) {
             continue;
         }
 
-        bool ok = err == UF2_OK && read_ok && start(app, job, &st, image, cap);
+        bool ok = err == UF2_OK && read_ok && start(app, job, &st, image);
         umm_free(image);
         if (!read_ok)
             refuse(app, "The file could not be read from the SD card.", job->path);

@@ -88,8 +88,8 @@ static bool s_saves;  // what the installed program is
 static guest_record_t new_rec(uint32_t len) {
   guest_record_t r;
   CHECK(guest_record_make(&r, NEW_PATH, 9, 1000, 77, len,
-                          guest_crc32(0, s_image, len),
-                          s_saves ? guest_flags_saves(3, 3) : 0));
+                          guest_crc32(0, s_image, len), 0xF11Eu,
+                          s_saves ? GUEST_FLAGS_SAVES : 0));
   return r;
 }
 
@@ -105,7 +105,7 @@ static void reset(int slot) {
   for (int i = 0; i < GUEST_SLOT_COUNT; i++) {
     memset(mem + guest_slot_offset(i), 0x11, 2 * GUEST_ERASE_BLOCK);
     guest_record_t r;
-    CHECK(guest_record_make(&r, OLD_PATH, (uint32_t)i + 1, 5, 5, 4096, 0, 0));
+    CHECK(guest_record_make(&r, OLD_PATH, (uint32_t)i + 1, 5, 5, 4096, 0, 0, 0));
     guest_record_complete(&r);
     memcpy(mem + guest_record_offset(i), &r, sizeof r);
   }

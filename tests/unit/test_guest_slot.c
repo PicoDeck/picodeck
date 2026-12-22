@@ -10,7 +10,7 @@
 static guest_record_t complete_rec(const char *path, uint32_t seq) {
   guest_record_t r;
   CHECK(guest_record_make(&r, path, seq, 1000, 0x5B961234u, 4096,
-                          0xDEADBEEFu, 0));
+                          0xDEADBEEFu, 0xDEADBEEFu, 0));
   guest_record_complete(&r);
   return r;
 }
@@ -33,7 +33,9 @@ static void test_layout(void) {
   CHECK_EQ_U32(guest_record_offset(0), 0xC00000u);
   CHECK_EQ_U32(guest_record_offset(1), 0xC01000u);
   CHECK_EQ_INT(sizeof(guest_record_t), 256);
-  CHECK(GUEST_PATH_MAX >= 200);
+  CHECK_EQ_INT(GUEST_PATH_MAX, 212);
+  CHECK_EQ_INT(offsetof(guest_record_t, file_crc), 244);
+  CHECK_EQ_INT(offsetof(guest_record_t, crc), 248);
 }
 
 static void test_crc32(void) {
@@ -48,7 +50,7 @@ static void test_crc32(void) {
 static void test_make(void) {
   guest_record_t r;
   CHECK(guest_record_make(&r, PATH_A, 7, 1000, 0x5B961234u, 4096,
-                          0xDEADBEEFu, GUEST_FLAG_SAVES));
+                          0xDEADBEEFu, 0xF11EC4C0u, GUEST_FLAG_SAVES));
   CHECK_EQ_U32(r.magic, GUEST_RECORD_MAGIC);
   CHECK_EQ_U32(r.version, GUEST_RECORD_VERSION);
   CHECK_EQ_U32(r.seq, 7);
@@ -57,6 +59,7 @@ static void test_make(void) {
   CHECK_EQ_U32(r.image_len, 4096);
   CHECK_EQ_U32(r.image_crc, 0xDEADBEEFu);
   CHECK_EQ_U32(r.flags, GUEST_FLAG_SAVES);
+  CHECK_EQ_U32(r.file_crc, 0xF11EC4C0u);
   CHECK_STR(r.path, PATH_A);
   CHECK_EQ_U32(r.complete, 0xFFFFFFFFu);
   CHECK(!guest_record_valid(&r));
@@ -73,14 +76,14 @@ static void test_path_fit(void) {
   memset(path, 'a', sizeof path);
   path[GUEST_PATH_MAX - 1] = '\0';
   guest_record_t r;
-  CHECK(guest_record_make(&r, path, 1, 1, 1, 1, 1, 0));
+  CHECK(guest_record_make(&r, path, 1, 1, 1, 1, 1, 1, 0));
   guest_record_complete(&r);
   CHECK(guest_record_valid(&r));
   CHECK_STR(r.path, path);
 
   path[GUEST_PATH_MAX - 1] = 'a';
   path[GUEST_PATH_MAX] = '\0';
-  CHECK(!guest_record_make(&r, path, 1, 1, 1, 1, 1, 0));
+  CHECK(!guest_record_make(&r, path, 1, 1, 1, 1, 1, 1, 0));
   guest_record_complete(&r);
   CHECK(!guest_record_valid(&r));
 }
@@ -134,7 +137,7 @@ static void test_invalid(void) {
 // Either program of the page stopping after any word leaves no record.
 static void test_torn(void) {
   guest_record_t first;
-  CHECK(guest_record_make(&first, PATH_A, 1, 1000, 1, 4096, 2, 0));
+  CHECK(guest_record_make(&first, PATH_A, 1, 1000, 1, 4096, 2, 2, 0));
   guest_record_t second = first;
   guest_record_complete(&second);
   for (size_t words = 0; words < sizeof first / 4; words++) {
@@ -176,12 +179,11 @@ static void test_match(void) {
 // same path, size and time: only its contents tell.
 static void test_match_time_unknown(void) {
   guest_record_t r;
-  CHECK(guest_record_make(&r, PATH_A, 1, 1000, T_NORTC, 512, 0xCAFE, 0));
+  CHECK(guest_record_make(&r, PATH_A, 1, 1000, T_NORTC, 512, 0xCAFE, 0xCAFE, 0));
   guest_record_complete(&r);
   CHECK_EQ_INT(guest_record_match(&r, PATH_A, 1000, T_NORTC, T_NORTC), GUEST_MATCH_IMAGE);
-  CHECK(guest_record_has_image(&r, 512, 0xCAFE));
-  CHECK(!guest_record_has_image(&r, 512, 0xCAFF));
-  CHECK(!guest_record_has_image(&r, 768, 0xCAFE));
+  CHECK(guest_record_is_program(&r, PATH_A, 0xCAFE, GUEST_MATCH_IMAGE));
+  CHECK(!guest_record_is_program(&r, PATH_A, 0xCAFF, GUEST_MATCH_IMAGE));
   // Not another file, nor one with a real time.
   CHECK_EQ_INT(guest_record_match(&r, PATH_B, 1000, T_NORTC, T_NORTC), GUEST_MATCH_NONE);
   CHECK_EQ_INT(guest_record_match(&r, PATH_A, 1001, T_NORTC, T_NORTC), GUEST_MATCH_NONE);
@@ -190,11 +192,11 @@ static void test_match_time_unknown(void) {
   const guest_record_t host = complete_rec(PATH_A, 1);
   CHECK_EQ_INT(guest_record_match(&host, PATH_A, 1000, T_NORTC, T_NORTC), GUEST_MATCH_IMAGE);
   // No date at all is no time either.
-  CHECK(guest_record_make(&r, PATH_A, 1, 1000, 0, 512, 0xCAFE, 0));
+  CHECK(guest_record_make(&r, PATH_A, 1, 1000, 0, 512, 0xCAFE, 0xCAFE, 0));
   guest_record_complete(&r);
   CHECK_EQ_INT(guest_record_match(&r, PATH_A, 1000, 0, T_NORTC), GUEST_MATCH_IMAGE);
   r.complete = 0;
-  CHECK(!guest_record_has_image(&r, 512, 0xCAFE));
+  CHECK(!guest_record_is_program(&r, PATH_A, 0xCAFE, GUEST_MATCH_IMAGE));
 }
 
 // A page exactly as stage 1 firmware wrote it (flags 0): still valid, and the
@@ -212,25 +214,26 @@ static void test_stage_1_record(void) {
   CHECK(guest_record_valid(&r));
   CHECK(!guest_record_saves(&r));
   CHECK_EQ_INT(guest_record_match(&r, PATH_A, 1000, T_FILE, T_NORTC), GUEST_MATCH_FILE);
-  uint32_t mode, clkdiv;
-  CHECK(!guest_record_xip_words(&r, &mode, &clkdiv));
+  CHECK_EQ_U32(guest_record_patch(&r), 0);
+  // It has no file_crc, but it was written as it was in its file.
+  CHECK_EQ_U32(r.file_crc, 0);
+  CHECK(guest_record_is_program(&r, PATH_A, 0xDEADBEEFu, GUEST_MATCH_IMAGE));
+  CHECK(!guest_record_is_program(&r, PATH_A, 0, GUEST_MATCH_IMAGE));
+  CHECK(!guest_record_is_program(&r, PATH_A, 0xDEADBEEFu, GUEST_MATCH_NONE));
 }
 
 static guest_record_t saving_rec(const char *path, uint32_t seq) {
   guest_record_t r;
   CHECK(guest_record_make(&r, path, seq, 1000, T_FILE, 4096, 0xDEADBEEFu,
-                          guest_flags_saves(3, 24)));
+                          0xF11EC4C0u, GUEST_FLAGS_SAVES));
   guest_record_complete(&r);
   return r;
 }
 
 static void test_saves(void) {
   guest_record_t r = saving_rec(PATH_A, 1);
-  uint32_t mode = 9, clkdiv = 9;
   CHECK(guest_record_saves(&r));
-  CHECK(guest_record_xip_words(&r, &mode, &clkdiv));
-  CHECK_EQ_U32(mode, 3);
-  CHECK_EQ_U32(clkdiv, 24);
+  CHECK_EQ_U32(guest_record_patch(&r), GUEST_PATCH_VERSION);
   r.complete = 0xFFFFFFFFu;
   CHECK(!guest_record_saves(&r));
   r = complete_rec(PATH_A, 1);
@@ -242,27 +245,32 @@ static void test_saves(void) {
 // What starts without a question once the file has been read, and whose saved
 // files a copy into the slot would erase.
 static void test_same_program_and_loss(void) {
-  const uint32_t len = 4096, crc = 0xDEADBEEFu;
+  const uint32_t crc = 0xF11EC4C0u;  // of the program in the file
   guest_record_t old = saving_rec(PATH_A, 1);
   CHECK_EQ_INT(guest_slot_loss(&old, PATH_A), GUEST_LOSS_OWN);
   CHECK_EQ_INT(guest_slot_loss(&old, "/PICO2-apps/nes.UF2"), GUEST_LOSS_OWN);
   CHECK_EQ_INT(guest_slot_loss(&old, PATH_B), GUEST_LOSS_OTHER);
   // A saving program's files outlive a new date on the same file.
-  CHECK(guest_record_is_program(&old, PATH_A, len, crc, GUEST_MATCH_IMAGE));
-  CHECK(guest_record_is_program(&old, PATH_A, len, crc, GUEST_MATCH_NONE));
-  CHECK(!guest_record_is_program(&old, PATH_A, len, crc + 1, GUEST_MATCH_IMAGE));
-  CHECK(!guest_record_is_program(&old, PATH_A, len + 256, crc, GUEST_MATCH_IMAGE));
-  CHECK(!guest_record_is_program(&old, PATH_B, len, crc, GUEST_MATCH_NONE));
+  CHECK(guest_record_is_program(&old, PATH_A, crc, GUEST_MATCH_IMAGE));
+  CHECK(guest_record_is_program(&old, PATH_A, crc, GUEST_MATCH_NONE));
+  CHECK(!guest_record_is_program(&old, PATH_A, crc + 1, GUEST_MATCH_IMAGE));
+  CHECK(!guest_record_is_program(&old, PATH_A, old.image_crc, GUEST_MATCH_IMAGE));
+  CHECK(!guest_record_is_program(&old, PATH_B, crc, GUEST_MATCH_NONE));
+  // A sum that happens to be 0 is a sum, not a missing one.
+  old.file_crc = 0;
+  reseal(&old);
+  CHECK(guest_record_is_program(&old, PATH_A, 0, GUEST_MATCH_NONE));
+  CHECK(!guest_record_is_program(&old, PATH_A, old.image_crc, GUEST_MATCH_NONE));
 
   old = complete_rec(PATH_A, 1);
   CHECK_EQ_INT(guest_slot_loss(&old, PATH_A), GUEST_LOSS_NONE);
   CHECK_EQ_INT(guest_slot_loss(&old, PATH_B), GUEST_LOSS_NONE);
-  CHECK(guest_record_is_program(&old, PATH_A, len, crc, GUEST_MATCH_IMAGE));
-  CHECK(!guest_record_is_program(&old, PATH_A, len, crc, GUEST_MATCH_NONE));
+  CHECK(guest_record_is_program(&old, PATH_A, 0xDEADBEEFu, GUEST_MATCH_IMAGE));
+  CHECK(!guest_record_is_program(&old, PATH_A, 0xDEADBEEFu, GUEST_MATCH_NONE));
 
   old = erased_rec();
   CHECK_EQ_INT(guest_slot_loss(&old, PATH_A), GUEST_LOSS_NONE);
-  CHECK(!guest_record_is_program(&old, PATH_A, len, crc, GUEST_MATCH_NONE));
+  CHECK(!guest_record_is_program(&old, PATH_A, 0xFFFFFFFFu, GUEST_MATCH_NONE));
 }
 
 static void test_choose_keeps_saved_files(void) {

@@ -11,7 +11,7 @@
 #define FIXTURES PICODECK_ROOT "/tests/e2e/fixtures/uf2_guest/"
 #define FILE_A   "/pico2-apps/a.uf2"
 
-static uint8_t *s_file, *s_img, *s_was;  // as loaded; worked on; before a call
+static uint8_t *s_file, *s_img, *s_was;  // as loaded; worked on; expected
 static uint32_t s_len;
 
 static void load(const char *name) {
@@ -52,44 +52,62 @@ static void fill_sector(void) {
   s_len = len;
 }
 
-static uf2_err_t adapt(guest_image_t *g, int slot, uint32_t mode, uint32_t clkdiv) {
+// As the runner does it: the file as loaded, for the slot that rec is of.
+static uf2_err_t prepare(guest_image_t *g, int slot, const guest_record_t *rec,
+                         const char *path, guest_match_t m) {
   memset(s_img, 0xFF, UF2_SLOT_SIZE);
   memcpy(s_img, s_file, s_len);
-  return guest_image_adapt(g, s_img, s_len, UF2_SLOT_SIZE, slot, mode, clkdiv);
+  return guest_image_prepare(g, s_img, s_len, UF2_SLOT_SIZE, slot, 3, 6, rec,
+                             path, m);
+}
+
+static guest_record_t erased(void) {
+  guest_record_t r;
+  memset(&r, 0xFF, sizeof r);
+  return r;
+}
+
+static uf2_err_t first_copy(guest_image_t *g, int slot) {
+  const guest_record_t none = erased();
+  return prepare(g, slot, &none, FILE_A, GUEST_MATCH_NONE);
 }
 
 static guest_record_t record(const guest_image_t *g) {
   guest_record_t r;
-  CHECK(guest_record_make(&r, FILE_A, 1, 1000, 77, g->len, g->crc,
+  CHECK(guest_record_make(&r, FILE_A, 1, 1000, 77, g->len, g->crc, g->file_crc,
                           guest_image_flags(g)));
   guest_record_complete(&r);
   return r;
 }
 
-static bool in_slot(guest_image_t *g, const guest_record_t *r, const char *path,
-                    guest_match_t m) {
-  guest_image_t was = *g;
-  memcpy(s_was, s_img, UF2_SLOT_SIZE);
-  bool yes = guest_image_in_slot(g, s_img, UF2_SLOT_SIZE, r, path, m);
-  CHECK(memcmp(s_was, s_img, UF2_SLOT_SIZE) == 0);
-  CHECK(was.len == g->len && was.crc == g->crc && was.mode == g->mode &&
-        was.clkdiv == g->clkdiv && was.saves == g->saves);
-  return yes;
+static void reseal(guest_record_t *r) {
+  r->crc = guest_crc32(0, r, offsetof(guest_record_t, crc));
 }
 
 // Byte for byte what the file holds.
 static void test_a_program_that_does_not_save(void) {
   load(FIXTURES "guest.uf2");
   guest_image_t g;
-  CHECK_EQ_INT(adapt(&g, 1, 3, 3), UF2_OK);
-  CHECK(!g.saves);
+  CHECK_EQ_INT(first_copy(&g, 1), UF2_OK);
+  CHECK(!g.saves && !g.there);
   CHECK_EQ_U32(g.len, s_len);
   CHECK(memcmp(s_img, s_file, s_len) == 0);
   CHECK_EQ_U32(g.crc, guest_crc32(0, s_file, s_len));
+  CHECK_EQ_U32(g.file_crc, g.crc);
   CHECK_EQ_U32(guest_image_flags(&g), 0);
+
   guest_record_t r = record(&g);
-  CHECK(in_slot(&g, &r, FILE_A, GUEST_MATCH_IMAGE));
-  CHECK(!in_slot(&g, &r, FILE_A, GUEST_MATCH_NONE));
+  for (int stage1 = 0; stage1 < 2; stage1++) {
+    CHECK_EQ_INT(prepare(&g, 1, &r, FILE_A, GUEST_MATCH_IMAGE), UF2_OK);
+    CHECK(g.there);
+    CHECK_EQ_INT(prepare(&g, 1, &r, FILE_A, GUEST_MATCH_NONE), UF2_OK);
+    CHECK(!g.there);
+    r.file_crc = 0;  // as stage 1 firmware left it
+    reseal(&r);
+  }
+  s_file[0x400] ^= 1;
+  CHECK_EQ_INT(prepare(&g, 1, &r, FILE_A, GUEST_MATCH_IMAGE), UF2_OK);
+  CHECK(!g.there);
 }
 
 static void test_a_program_that_saves(void) {
@@ -98,11 +116,12 @@ static void test_a_program_that_saves(void) {
     if (full) fill_sector();
     for (int slot = 0; slot < GUEST_SLOT_COUNT; slot++) {
       guest_image_t g;
-      CHECK_EQ_INT(adapt(&g, slot, 3, 6), UF2_OK);
-      CHECK(g.saves);
+      CHECK_EQ_INT(first_copy(&g, slot), UF2_OK);
+      CHECK(g.saves && !g.there);
       CHECK_EQ_U32(g.len, full ? s_len : s_len + UF2_PAGE_SIZE);
       CHECK_EQ_U32(g.crc, guest_crc32(0, s_img, g.len));
-      CHECK_EQ_U32(guest_image_flags(&g), guest_flags_saves(3, 6));
+      CHECK_EQ_U32(g.file_crc, guest_crc32(0, s_file, s_len));
+      CHECK_EQ_U32(guest_image_flags(&g), GUEST_FLAGS_SAVES);
 
       // The two steps by hand, in their order.
       uint8_t *want = s_was;
@@ -116,53 +135,63 @@ static void test_a_program_that_saves(void) {
   }
 }
 
-static void test_in_slot(void) {
-  for (int full = 0; full < 2; full++) {
-    load(FIXTURES "guest_save.uf2");
-    if (full) fill_sector();
-    guest_image_t g;
-    CHECK_EQ_INT(adapt(&g, 0, 3, 3), UF2_OK);
-    const guest_record_t r = record(&g);
-    CHECK(in_slot(&g, &r, FILE_A, GUEST_MATCH_IMAGE));
-    CHECK(in_slot(&g, &r, FILE_A, GUEST_MATCH_NONE));  // the same, redated
-    CHECK(!in_slot(&g, &r, "/pico2-apps/b.uf2", GUEST_MATCH_NONE));
+// Whatever this firmware's patcher and stub would make of it, a program that
+// saves is recognised by its file, and starts: its files depend on it.
+static void test_there(void) {
+  load(FIXTURES "guest_save.uf2");
+  guest_image_t g;
+  CHECK_EQ_INT(first_copy(&g, 0), UF2_OK);
+  guest_record_t r = record(&g);
+  r.image_crc ^= 0x1234;  // made by another release
+  r.image_len += 256;
+  r.flags = GUEST_FLAG_SAVES | 77u << 8;
+  reseal(&r);
+  CHECK_EQ_INT(prepare(&g, 0, &r, FILE_A, GUEST_MATCH_IMAGE), UF2_OK);
+  CHECK(g.there);
+  CHECK_EQ_INT(prepare(&g, 0, &r, FILE_A, GUEST_MATCH_NONE), UF2_OK);  // redated
+  CHECK(g.there);
 
-    // This boot found other words than the one that copied it.
-    CHECK_EQ_INT(adapt(&g, 0, 2, 12), UF2_OK);
-    CHECK(g.crc != r.image_crc);
-    CHECK(in_slot(&g, &r, FILE_A, GUEST_MATCH_IMAGE));
-    CHECK(!in_slot(&g, &r, "/pico2-apps/b.uf2", GUEST_MATCH_NONE));
-    // Words that cannot be right are not tried.
-    guest_record_t odd = r;
-    odd.flags = guest_flags_saves(3, 0);
-    odd.crc = guest_crc32(0, &odd, offsetof(guest_record_t, crc));
-    CHECK(!in_slot(&g, &odd, FILE_A, GUEST_MATCH_IMAGE));
+  CHECK_EQ_INT(prepare(&g, 0, &r, "/pico2-apps/b.uf2", GUEST_MATCH_NONE), UF2_OK);
+  CHECK(!g.there);
+  // A real change: the image to be written is ready, and the user is asked.
+  s_file[0x400] ^= 1;
+  CHECK_EQ_INT(prepare(&g, 0, &r, FILE_A, GUEST_MATCH_IMAGE), UF2_OK);
+  CHECK(!g.there && g.saves);
+  CHECK_EQ_U32(g.crc, guest_crc32(0, s_img, g.len));
+  CHECK_EQ_INT(guest_slot_loss(&r, FILE_A), GUEST_LOSS_OWN);
+}
 
-    // Patched for the other slot it is another image.
-    CHECK_EQ_INT(adapt(&g, 1, 3, 3), UF2_OK);
-    CHECK(!in_slot(&g, &r, FILE_A, GUEST_MATCH_IMAGE));
-
-    // A changed file is not in the slot, whichever words are tried.
-    for (uint32_t clkdiv = 3; clkdiv < 5; clkdiv++) {
-      s_file[0x400] ^= 1;
-      CHECK_EQ_INT(adapt(&g, 0, 3, clkdiv), UF2_OK);
-      CHECK(!in_slot(&g, &r, FILE_A, GUEST_MATCH_IMAGE));
-      s_file[0x400] ^= 1;
-    }
-  }
+// movw r0, "RE" on its own: a writer the patcher does not know.
+static void add_unknown_writer(void) {
+  static const uint8_t k_lookup[] = {0x44, 0xf2, 0x52, 0x50};
+  memcpy(s_file + 0x400, k_lookup, sizeof k_lookup);
 }
 
 static void test_refusals(void) {
   guest_image_t g;
+  guest_record_t r = erased();
   load(FIXTURES "guest_save.uf2");
   // No room for the stub's page: the caller tries again with a larger buffer.
   memcpy(s_img, s_file, s_len);
-  CHECK_EQ_INT(guest_image_adapt(&g, s_img, s_len, s_len, 0, 3, 3), UF2_ERR_NO_MEMORY);
-  // A writer the patcher does not know: movw r0, "RE" on its own.
+  CHECK_EQ_INT(guest_image_prepare(&g, s_img, s_len, s_len, 0, 3, 3, &r, FILE_A,
+                                   GUEST_MATCH_NONE), UF2_ERR_NO_MEMORY);
+
   load(FIXTURES "guest.uf2");
-  static const uint8_t k_lookup[] = {0x44, 0xf2, 0x52, 0x50};
-  memcpy(s_file + 0x400, k_lookup, sizeof k_lookup);
-  CHECK_EQ_INT(adapt(&g, 0, 3, 3), UF2_ERR_WRITER_UNKNOWN);
+  add_unknown_writer();
+  CHECK_EQ_INT(first_copy(&g, 0), UF2_ERR_WRITER_UNKNOWN);
+  // But an earlier release knew it and copied it: it still starts.
+  CHECK(guest_record_make(&r, FILE_A, 1, 1000, 77, s_len + 256, 0x1234,
+                          guest_crc32(0, s_file, s_len), GUEST_FLAGS_SAVES));
+  guest_record_complete(&r);
+  CHECK_EQ_INT(prepare(&g, 0, &r, FILE_A, GUEST_MATCH_IMAGE), UF2_OK);
+  CHECK(g.there);
+  // Not if it went in unpatched, as a program that does not save.
+  CHECK(guest_record_make(&r, FILE_A, 1, 1000, 77, s_len,
+                          guest_crc32(0, s_file, s_len),
+                          guest_crc32(0, s_file, s_len), 0));
+  guest_record_complete(&r);
+  CHECK_EQ_INT(prepare(&g, 0, &r, FILE_A, GUEST_MATCH_IMAGE), UF2_ERR_WRITER_UNKNOWN);
+  CHECK(!g.there);
 }
 
 int main(void) {
@@ -171,7 +200,7 @@ int main(void) {
   s_was = malloc(UF2_SLOT_SIZE);
   test_a_program_that_does_not_save();
   test_a_program_that_saves();
-  test_in_slot();
+  test_there();
   test_refusals();
   free(s_file);
   free(s_img);
