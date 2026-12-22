@@ -21,6 +21,7 @@
 #define IMAGE_DEF_MAX_SIZE 0x180u
 #define ITEM_PARTITION     0x0au
 #define ITEM_2BS_SIZE      0x80u   // item type bit: its size is 16 bits
+#define ITEM_STOP          0x7fu   // ends the bootrom's parse of a block early
 #define ITEM_LAST          0xffu
 // A block is an IMAGE_DEF if its first item starts 0x42 (IMAGE_TYPE), 1 word.
 #define IMAGE_DEF_ITEM     0x0142u
@@ -154,6 +155,7 @@ static block_t parse_block(const uint8_t *img, uint32_t len, uint32_t off,
     const uint8_t *p = img + off;
     uint32_t avail = len - off;
     uint32_t pos = 4;
+    bool rejected = false;
     while (pos < BLOCK_BUFFER_SIZE) {
         if (pos + 4 > avail)
             return BLOCK_BAD;
@@ -164,21 +166,27 @@ static block_t parse_block(const uint8_t *img, uint32_t len, uint32_t off,
             return BLOCK_BAD;
         if (type == ITEM_LAST) {
             // LAST holds the size of the items before it; then link, marker.
-            if (words != (pos - 4) / 4 || pos + 12 > BLOCK_BUFFER_SIZE ||
+            if (rejected || words != (pos - 4) / 4 || pos + 12 > BLOCK_BUFFER_SIZE ||
                 pos + 12 > avail || rd32(p + pos + 8) != BLOCK_END)
                 return BLOCK_BAD;
             b->link = rd32(p + pos + 4);
-            if (rd16(p + 4) == IMAGE_DEF_ITEM &&
-                pos + 12 <= IMAGE_DEF_MAX_SIZE) {
+            if (rd16(p + 4) == IMAGE_DEF_ITEM) {
                 b->image_def = true;
+                // Oversized is wrong too: the bootrom still reads it.
                 b->wrong_type =
-                    (rd16(p + 6) & IMAGE_TYPE_MASK) != IMAGE_TYPE_WANT;
+                    (rd16(p + 6) & IMAGE_TYPE_MASK) != IMAGE_TYPE_WANT ||
+                    pos + 12 > IMAGE_DEF_MAX_SIZE;
             }
             return BLOCK_OK;
         }
         // Bit 7 of the type only says how wide the size is.
         if ((type & ~ITEM_2BS_SIZE) == ITEM_PARTITION)
             b->partition = true;
+        // The bootrom stops parsing at type 0x7f, then finds the size short
+        // unless that was the one word left before LAST.
+        if ((type & ~ITEM_2BS_SIZE) == ITEM_STOP &&
+            !(words == 1 && pos + 8 <= avail && p[pos + 4] == ITEM_LAST))
+            rejected = true;
         pos += words * 4;
     }
     return BLOCK_OVERRUN;

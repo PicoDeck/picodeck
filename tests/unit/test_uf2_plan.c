@@ -313,8 +313,48 @@ static void test_image_def_shape(void) {
     new_image();
     memset(s_img + BD_OFF, 0, 20);
     put_items(0x800, items, n, 0x800);
-    CHECK_EQ_INT(run_image(), extra ? UF2_ERR_NO_IMAGE_DEF : UF2_OK);
+    CHECK_EQ_INT(run_image(), extra ? UF2_ERR_IMAGE_TYPE : UF2_OK);
   }
+
+  // The bootrom parses an oversized one too: second in the loop it still counts,
+  // whatever type it claims.
+  static const uint16_t types[] = {0x1021, 0x9021, 0x1121, 0x1011};
+  for (size_t i = 0; i < sizeof(types) / sizeof(types[0]); i++) {
+    memset(items, 0, sizeof(items));
+    items[0] = IMAGE_TYPE(types[i]);
+    items[1] = 0xfeu | (92u << 8);
+    new_image();
+    put_block(BD_OFF, IMAGE_TYPE(EXE_ARM_S_RP2350), 0x800);
+    put_items(0x800, items, 93, BD_OFF);
+    CHECK_EQ_INT(run_image(), UF2_ERR_IMAGE_TYPE);
+  }
+}
+
+// An item of type 0x7f makes the bootrom reject a block, unless it is the one
+// word just before LAST.
+static void test_item_7f(void) {
+  static const uint32_t middle[] = {IMAGE_TYPE(EXE_ARM_S_RP2350), 0x0000017fu,
+                                    IGNORED_ITEM};
+  new_image();
+  put_items(BD_OFF, middle, 3, END_OFF);
+  CHECK_EQ_INT(run_image(), UF2_ERR_BOOT_INFO);
+
+  static const uint32_t wide[] = {IMAGE_TYPE(EXE_ARM_S_RP2350), 0x0000027fu, 0};
+  new_image();
+  put_items(BD_OFF, wide, 3, END_OFF);
+  CHECK_EQ_INT(run_image(), UF2_ERR_BOOT_INFO);
+
+  static const uint32_t final[] = {IMAGE_TYPE(EXE_ARM_S_RP2350), 0x0000017fu};
+  new_image();
+  put_items(BD_OFF, final, 2, END_OFF);
+  CHECK_EQ_INT(run_image(), UF2_OK);
+
+  // It does not turn an overrunning block into a malformed one.
+  new_image();
+  wr32(s_img + 0x100, 0xffffded3u);
+  wr32(s_img + 0x104, 0x0000017fu);
+  wr32(s_img + 0x108, 0x0000ff01u);
+  CHECK_EQ_INT(run_image(), UF2_OK);
 }
 
 // What the bootrom does after a start marker: a block that is malformed fails
@@ -577,6 +617,7 @@ int main(void) {
   test_family();
   test_image_def();
   test_image_def_shape();
+  test_item_7f();
   test_malformed_blocks();
   test_page_zero();
   test_block_loop();
