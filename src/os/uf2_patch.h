@@ -13,9 +13,18 @@
 //   - both check offset + count against at most 4 MB, and a failed check ends
 //     in the SDK's hard_assertion_failure(), which never returns;
 //   - no other sign of code that writes to flash, or that already allows for
-//     address translation; no branch into either function past its entry.
-// What it cannot see: flash chip commands through registers whose addresses
-// are computed, and boot ROM functions whose codes are.
+//     address translation; no direct branch into either function past its
+//     entry.
+// What it cannot see:
+//   - flash chip commands sent through the QMI's plain base address, which
+//     every guest's helpers use, or a computed one.  The SDK's boot2_w25q080 is
+//     such a case, in MicroPython: at start-up and after every erase and
+//     program it rewrites the chip's status registers, PicoDeck's write
+//     protection with them, unless SR2 is exactly 02h.  So no guest is started
+//     with another SR2 (drivers/flash_protect.h);
+//   - boot ROM functions whose codes are computed, or stored as halfwords
+//     with no other flash function's code beside them;
+//   - a jump to a stored address in the middle of a function.
 //
 // The first of each function's "am I secure?" sequences (14 bytes, and the
 // answer is always yes) becomes:

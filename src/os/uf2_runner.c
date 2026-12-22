@@ -122,6 +122,11 @@ static bool run_checked(const app_entry_t *app, job_t *job) {
         refuse(app, guest_err_text(GUEST_ERR_CHIP), job->path);
         return false;
     }
+    if (!flash_status_can_protect(flash_protect_last_status())) {
+        refuse(app, "The flash chip's settings would let a program lift PicoDeck's "
+                    "write protection, so it won't run UF2 programs.", job->path);
+        return false;
+    }
     int slot = -1;
     guest_match_t match = guest_installed(job->path, st.size, guest_mtime(&st), &slot);
     if (match == GUEST_MATCH_FILE)

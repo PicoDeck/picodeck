@@ -379,10 +379,15 @@ static bool find_writer(const img_t *m, uint32_t lookup, bool program,
     return false;
 }
 
+static bool is_flash_code(uint32_t v) {
+    return v == ROM_IF || v == ROM_EX || v == ROM_RE || v == ROM_RP ||
+           v == ROM_FO || v == ROM_FA || v == ROM_EB;
+}
+
 static bool is_flash_word(uint32_t w) {
+    if (is_flash_code(w))
+        return true;
     switch (w) {
-    case ROM_IF: case ROM_EX: case ROM_RE: case ROM_RP:
-    case ROM_FO: case ROM_FA: case ROM_EB:
     // DIRECT_TX, and DIRECT_CSR through its xor, set and clear aliases, as in
     // the SDK's flash_do_cmd().  The base alone has innocent uses.
     case QMI_BASE + 4:
@@ -394,16 +399,21 @@ static bool is_flash_word(uint32_t w) {
 
 // Finds the erase and program lookups.  False if there are others, or any sign
 // of another way to write to flash.  A code in any register counts, and so does
-// one stored as a word (a literal, or a table of codes to look up).
+// one stored as a word (a literal, or a table of codes to look up), or two as
+// adjacent halfwords (a table of 16-bit codes).
 static bool scan_codes(const img_t *m, uint32_t *erase, uint32_t *program) {
     uint32_t n_re = 0, n_rp = 0, n_if = 0, n_ex = 0;
     for (uint32_t off = 0; off < m->len; off += 2) {
         uint32_t w = word(m, off), h = w & 0xffffu;
         if (!(off & 3) && is_flash_word(w))
             return false;
-        if (!is_movw(h, w >> 16))
+        uint32_t h2 = w >> 16;
+        if ((is_flash_code(h) && (is_flash_code(h2) || h2 == ROM_FC)) ||
+            (h == ROM_FC && is_flash_code(h2)))
+            return false;
+        if (!is_movw(h, h2))
             continue;
-        switch (movw_imm(h, w >> 16)) {
+        switch (movw_imm(h, h2)) {
         case ROM_RE: *erase = off; n_re++; break;
         case ROM_RP: *program = off; n_rp++; break;
         case ROM_IF: n_if++; break;

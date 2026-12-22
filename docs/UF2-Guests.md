@@ -56,6 +56,7 @@ Everything else is refused, with the reason on the screen:
 | `This UF2 file is incomplete. Copy or download it again.` | Part of the file is missing. |
 | `Not enough free memory to load this program. Reboot and try again.` | The whole program must fit in free memory while it is checked. |
 | `PicoDeck can't protect itself on this flash chip, so it won't run UF2 programs.` | See below. |
+| `The flash chip's settings would let a program lift PicoDeck's write protection, so it won't run UF2 programs.` | The chip is the right one, but one of its settings makes some programs rewrite the write protection. Turn the PicoCalc off with USB unplugged, then try again. If the message comes back, the setting is permanent. |
 
 PicoDeck runs UF2 programs only on a board with a **W25Q128** flash chip, because it relies on that chip's write protection.
 

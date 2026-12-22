@@ -153,6 +153,14 @@ static void test_refuses_other_writers(void) {
                                    0x400d2000, 0x400d3000};
   for (unsigned n = 0; n < sizeof(words) / sizeof(words[0]); n++)
     REFUSE_IF(append_word(words[n]));
+  // A table of 16-bit codes, at either alignment.
+  static const uint32_t pairs[][2] = {
+      {0x4552, 0x5052}, {0x5052, 0x4552}, {0x4552, 0x4346}, {0x4346, 0x5052},
+      {0x4649, 0x5845}, {0x4f46, 0x4346}, {0x4146, 0x4552}, {0x4245, 0x4649}};
+  for (unsigned n = 0; n < sizeof(pairs) / sizeof(pairs[0]); n++)
+    for (int shift = 0; shift < 2; shift++)
+      REFUSE_IF(if ((s_f.len >> 1 & 1) != (unsigned)shift) APPEND(0xbf00);
+                APPEND(pairs[n][0]); APPEND(pairs[n][1]); APPEND(0x1234));
   // What the save and restore helpers of every guest have is fine.
   fw_build(&s_f, &fw_shapes[0]);
   append_word(0x400d0000);

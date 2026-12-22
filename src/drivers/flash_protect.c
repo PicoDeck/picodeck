@@ -16,8 +16,6 @@
 
 #define SR1_BUSY      0x01u
 #define SR1_WEL       0x02u  // write enable latch
-#define SR1_LOW_4MB   0x34u  // TB=1, BP=101: the bottom quarter
-#define SR2_QE        0x02u  // quad enable: flash runs in quad mode
 
 // A volatile status write takes well under a microsecond and a non-volatile
 // one up to 15 ms; a poll is 16 SCK periods, so this is tens of ms at least.
@@ -119,12 +117,15 @@ const flash_chip_status_t *flash_protect_last_status(void) { return &s_last; }
 
 bool flash_protect_supported(void) { return s_last.jedec == FLASH_PROTECT_JEDEC; }
 
-static bool write_sr1(int sr1) {
-    session(sr1, &s_last);
-    return s_last.jedec == FLASH_PROTECT_JEDEC && s_last.sr1 == sr1 &&
-           (s_last.sr2 & (SR2_QE | FLASH_SR2_CMP)) == SR2_QE;
+static bool release(void) {
+    session(0, &s_last);
+    return s_last.jedec == FLASH_PROTECT_JEDEC && s_last.sr1 == 0 &&
+           (s_last.sr2 & (FLASH_SR2_QE | FLASH_SR2_CMP)) == FLASH_SR2_QE;
 }
 
 bool flash_protect_os(bool on) {
-    return on ? write_sr1(SR1_LOW_4MB) : write_sr1(0) || write_sr1(0);
+    if (!on)
+        return release() || release();
+    session(FLASH_SR1_LOW_4MB, &s_last);
+    return flash_status_guest_safe(&s_last);
 }
