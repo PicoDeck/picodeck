@@ -70,7 +70,7 @@ def test_case(servers, simulator, case):  # noqa: F811
 
 
 WAIT_APP = """
-local s = picocalc.tcp.new("127.0.0.1", {port}, false)
+local s = picocalc.tcp.new("{host}", {port}, false)
 s:setConnectTimeout(30)
 assert(s:connect())
 picocalc.sys.log("WAITING")
@@ -84,9 +84,9 @@ def test_exit_ends_a_wait_for_a_connection(servers, simulator, call):  # noqa: F
     """The wait runs the service pass: the exit request is honoured at once
     (and, on the device, the same pass feeds the watchdog: a 20 s wait used to
     outlast its 10 s)."""
-    port = servers["blackhole"].port
+    hole = servers["blackhole"]
     stage_lua_app(simulator.sd_card_path, "wait_exit",
-                  WAIT_APP.format(port=port, call=call), requirements=["http"])
+                  WAIT_APP.format(host=hole.host, port=hole.port, call=call), requirements=["http"])
     simulator.launch_app("wait_exit")
     simulator.wait_for_log("WAITING", timeout=10)
     t0 = time.monotonic()
@@ -99,7 +99,8 @@ def test_exit_ends_a_wait_for_a_connection(servers, simulator, call):  # noqa: F
 def test_exit_ends_a_wait_for_data(servers, simulator):  # noqa: F811
     port = servers["echo"].port
     stage_lua_app(simulator.sd_card_path, "wait_exit",
-                  WAIT_APP.format(port=port, call="waitConnected(5)")
+                  WAIT_APP.format(host="127.0.0.1", port=port,
+                                  call="waitConnected(5)")
                   + 's:waitData(20)\npicocalc.sys.log("OVER")\n',
                   requirements=["http"])
     simulator.launch_app("wait_exit")

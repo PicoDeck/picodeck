@@ -11,6 +11,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import time
 
 import pytest
@@ -133,6 +134,11 @@ def test_no_flag_on_another_machine_stops_and_says_why(tmp_path):
     binary = tmp_path / "picodeck-simulator-linux"
     binary.write_bytes(open(BINARY, "rb").read().replace(root.encode(), gone.encode()))
     binary.chmod(0o755)
+    if sys.platform == "darwin":
+        # The edit broke the linker's ad-hoc signature, and arm64 macOS kills
+        # a binary whose signature does not match.
+        subprocess.run(["codesign", "--force", "--sign", "-", str(binary)],
+                       check=True, capture_output=True)
 
     result = run([], binary=str(binary), cwd=tmp_path)
     assert result.returncode == 2, result.stdout + result.stderr

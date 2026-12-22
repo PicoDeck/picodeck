@@ -47,6 +47,7 @@ from __future__ import annotations
 import re
 import socket
 import struct
+import sys
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -467,9 +468,17 @@ class BlackholeServer:
     """A port that never completes a TCP handshake: listen(0) and one
     connection parked in the accept queue fill it, so Linux drops further
     SYNs (net.ipv4.tcp_abort_on_overflow=0, the default) and connect()
-    hangs until the client gives up."""
+    hangs until the client gives up.
+
+    macOS answers a full queue with a RST instead. There a loopback hole is
+    127.0.0.2: lo0 has no such address, so nothing ever answers. Connect to
+    `.host`, not to a fixed 127.0.0.1. A hole a device can reach
+    ("0.0.0.0") still needs Linux."""
 
     def __init__(self, host: str = "127.0.0.1"):
+        self.host = "127.0.0.1"
+        if sys.platform == "darwin" and host == "127.0.0.1":
+            self.host = "127.0.0.2"
         self._lsock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         self._lsock.bind((host, 0))
         self._lsock.listen(0)
@@ -480,7 +489,7 @@ class BlackholeServer:
             s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
             s.setblocking(False)
             try:
-                s.connect(("127.0.0.1", self.port))
+                s.connect((self.host, self.port))
             except BlockingIOError:
                 pass
             self._fillers.append(s)
@@ -491,7 +500,7 @@ class BlackholeServer:
         s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         s.settimeout(timeout)
         try:
-            s.connect(("127.0.0.1", self.port))
+            s.connect((self.host, self.port))
             return False
         except (socket.timeout, TimeoutError):
             return True

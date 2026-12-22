@@ -18,6 +18,8 @@ conftest.py, so they test the real hooks.
 import re
 import site
 import socket
+import subprocess
+import sys
 import textwrap
 import threading
 import time
@@ -385,6 +387,13 @@ def test_unix_socket_disabled_and_tcp_on_loopback(simulator):
     assert "UNIX domain server disabled" in out, out[-2000:]
     assert "UNIX domain server listening" not in out
     assert not list(Path.cwd().glob("picodeck_control*"))
+    if sys.platform == "darwin":  # no /proc
+        r = subprocess.run(["lsof", "-nP", f"-iTCP:{simulator.tcp_port}",
+                            "-sTCP:LISTEN", "-Fn"], capture_output=True, text=True)
+        names = [l[1:] for l in r.stdout.splitlines() if l.startswith("n")]
+        assert names, f"port {simulator.tcp_port} not listening: {r.stderr}"
+        assert set(names) == {f"127.0.0.1:{simulator.tcp_port}"}, names
+        return
     listening = Path("/proc/net/tcp").read_text().splitlines()[1:]
     port_hex = f"{simulator.tcp_port:04X}"
     ours = [l.split() for l in listening if l.split()[1].endswith(":" + port_hex)

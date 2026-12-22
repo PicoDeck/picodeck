@@ -24,6 +24,8 @@ import json
 import re
 import site
 import struct
+import subprocess
+import sys
 import textwrap
 import threading
 import time
@@ -1255,6 +1257,23 @@ def test_preflight_rejects_a_non_tty(tmp_path):
         hw_target.preflight_port("/dev/null")
     with pytest.raises(HwTargetError, match="does not exist"):
         hw_target.preflight_port(str(tmp_path / "missing"))
+
+
+def test_port_holders_names_another_process(tmp_path):
+    held = tmp_path / "port"
+    held.write_text("")
+    assert hw_target.port_holders(str(held)) == []
+    proc = subprocess.Popen(
+        [sys.executable, "-c",
+         "import sys; f = open(sys.argv[1]); print('open', flush=True); sys.stdin.read()",
+         str(held)], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+    try:
+        assert proc.stdout.readline() == "open\n"
+        holders = hw_target.port_holders(str(held))
+        assert [pid for pid, _ in holders] == [proc.pid], holders
+        assert str(held) in holders[0][1]
+    finally:
+        proc.communicate("")
 
 
 def test_connect_fails_fast_when_the_device_does_not_answer(monkeypatch):
