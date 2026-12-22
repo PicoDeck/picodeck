@@ -5,7 +5,8 @@ start stub of src/os/uf2_stub.c added, and check that it is invisible.
     make simulator   # builds Unicorn
     python3 tools/uf2_stub_check.py <file.uf2>...
 
-Each guest is patched, given the stub, loaded, and entered at its reset vector
+Each guest is run as it is, and again padded so that it fills its last sector.
+It is patched, given the stub, loaded, and entered at its reset vector
 with every register set to a known value, twice: the second time through its own
 vector table with other registers.  The stub must write the two words to boot
 RAM and nothing else but the 8 bytes below SP, and reach the guest's original
@@ -162,6 +163,25 @@ static uint32_t start_up(uc_engine *uc, uint32_t pc) {
     return s_hash;
 }
 
+// Moves the end block so that the image fills its last sector, with just room
+// for the stub after it.
+static void fill_sector(void) {
+    uint32_t def = 0x100, end;
+    while (wd(def) != 0xffffded3u)
+        def += 4;
+    end = def + wd(def + 12);  // the link follows one item and LAST
+    uint32_t len = (s_len + 4095) & ~4095u, to = len - UF2_STUB_BYTES - 20;
+    uint8_t block[20];
+    memcpy(block, s_img + end, 20);
+    memset(s_img + end, 0xA5, len - end);
+    memset(s_img + to, 0, len - to);
+    memcpy(s_img + to, block, 20);
+    uint32_t link = to - def, back = def - to;
+    memcpy(s_img + def + 12, &link, 4);
+    memcpy(s_img + to + 12, &back, 4);
+    s_len = len;
+}
+
 static bool load(const char *path, uf2_plan_t *plan) {
     uint8_t block[UF2_BLOCK_SIZE];
     FILE *f = fopen(path, "rb");
@@ -180,12 +200,15 @@ int main(int argc, char **argv) {
     uf2_plan_t *plan = malloc(sizeof(*plan));
     s_img = malloc(UF2_SLOT_SIZE);
     int bad = 0;
-    for (int a = 1; a < argc; a++) {
-        const char *base = strrchr(argv[a], '/');
-        base = base ? base + 1 : argv[a];
-        uf2_err_t err = load(argv[a], plan) ? UF2_OK : UF2_ERR_MAGIC;
+    for (int a = 2; a < 2 * argc; a++) {
+        const char *path = argv[a / 2], *base = strrchr(path, '/');
+        bool full = a % 2;
+        base = base ? base + 1 : path;
+        uf2_err_t err = load(path, plan) ? UF2_OK : UF2_ERR_MAGIC;
         if (err == UF2_OK)
             err = uf2_patch_flash_writers(s_img, s_len, 0x400000);
+        if (err == UF2_OK && full)
+            fill_sector();
         uint32_t was_len = s_len, entry = wd(4), in[NREGS];
         s_sp = wd(0);
         uint32_t plain = 0;
@@ -201,6 +224,10 @@ int main(int argc, char **argv) {
             bad++;
             continue;
         }
+        bool placed = full ? s_len == was_len && wd(4) - 1 - UF2_IMAGE_BASE ==
+                                                     was_len - UF2_STUB_BYTES
+                           : s_len == was_len + UF2_PAGE_SIZE &&
+                                 wd(4) - 1 - UF2_IMAGE_BASE == was_len;
         uc_engine *uc = machine();
         uc_hook code, write;
         check(uc_hook_add(uc, &code, UC_HOOK_CODE, (void *)on_code, NULL, 1, 0));
@@ -211,8 +238,10 @@ int main(int argc, char **argv) {
         check(uc_hook_del(uc, write));
         bool same = plain && start_up(uc, entry) == plain;
         uc_close(uc);
-        printf("%s: stub at 0x%x, entry 0x%x: %s; its start-up code %s over %u "
-               "instructions\n", base, (unsigned)was_len, (unsigned)entry,
+        ok &= placed;
+        printf("%s%s: stub at 0x%x, entry 0x%x: %s; its start-up code %s over %u "
+               "instructions\n", base, full ? " (full sector)" : "",
+               (unsigned)(wd(4) - 1 - UF2_IMAGE_BASE), (unsigned)entry,
                ok ? "right" : "WRONG", same ? "does the same" : "DIFFERS",
                (unsigned)s_steps);
         bad += !ok || !same;

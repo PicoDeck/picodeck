@@ -86,7 +86,7 @@ int main(int argc, char **argv) {
             printf("%-44s REFUSE  %s", base, uf2_err_text(err));
         if (writers && stub == UF2_OK)
             printf("  (patch %s, stub at 0x%x)", patch == UF2_OK ? "ok" : "refused",
-                   (unsigned)plan->image_len);
+                   (unsigned)(image[4] | image[5] << 8 | image[6] << 16) - 1);
         else if (writers)
             printf("  (patch %s, stub refused: %s)",
                    patch == UF2_OK ? "ok" : "refused", uf2_err_text(stub));

@@ -19,7 +19,7 @@ TAIL = """
 
 def header_listing():
     """The listing in uf2_stub.h, its =symbols as the literals after the code."""
-    text = (ROOT / "src/os/uf2_stub.h").read_text()
+    text = (ROOT / "src/os/uf2_stub.h").read_text().split("#include")[0]
     lines = [m[1].split(";")[0].rstrip()
              for m in re.finditer(r"^//     (\S.*)$", text, re.M)]
     literals = {"0x400e000c": 0, "mode": 1, "clkdiv": 2, "entry": 3}

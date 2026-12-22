@@ -24,26 +24,33 @@
 //
 // It goes in a page added after the image, in the image's last 4 KB sector.
 // The guest's file holds nothing there, and a guest that keeps files in the
-// sectors after its image leaves that one alone.
+// sectors after its image leaves that one alone.  If the image fills the sector,
+// the stub goes in the zeros between the SDK's end block, the last thing the
+// linker places, and the end of the image's last page.
 
 #include "uf2_plan.h"
 
 #include <stdbool.h>
 #include <stdint.h>
 
-#define UF2_STUB_BYTES 36u  // the rest of the added page is 0xFF
+#define UF2_STUB_BYTES 36u  // the rest of an added page is 0xFF
 
 // Whether a flash mode and clock divider read from boot RAM can be right.
 bool uf2_xip_words_ok(uint32_t mode, uint32_t clkdiv);
 
-// On UF2_OK, *len has grown by UF2_PAGE_SIZE, and only that page and the reset
-// vector (offset 4) have changed.  Otherwise image and *len are as they were:
+// On UF2_OK the reset vector (offset 4) holds the stub's address, and either
+//   - *len has grown by UF2_PAGE_SIZE, and only that page has changed besides; or
+//   - the image filled its last sector: *len is as it was, and only the
+//     UF2_STUB_BYTES at the stub's address have changed besides.
+// Otherwise image and *len are as they were:
 //   UF2_ERR_SEALED         a hash, signature or salt in the boot information
 //   UF2_ERR_START_UNKNOWN  not laid out as the SDK does it: anything but the
-//                          plain IMAGE_DEF and end block, an end block that is
+//                          plain IMAGE_DEF (a version is allowed) and end
+//                          block, an end block that is
 //                          not the last thing in the image, or an odd vector
 //                          table.  Also for words uf2_xip_words_ok() refuses.
-//   UF2_ERR_NO_ROOM        the image ends on a sector boundary
+//   UF2_ERR_NO_ROOM        the image fills its last sector, and fewer than
+//                          UF2_STUB_BYTES follow the end block
 //   UF2_ERR_NO_MEMORY      no room for the page within cap
 //   or what uf2_boot_info() finds wrong.
 // Run it after uf2_patch_flash_writers(), once: a second time is refused.

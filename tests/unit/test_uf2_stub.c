@@ -4,7 +4,7 @@
 
 #include "check.h"
 
-#define CAP   0x4000u
+#define CAP   0x3c000u
 #define LEN   0x1500u  // 0xb00 bytes left in the last sector
 #define ENTRY (UF2_IMAGE_BASE + SS_ENTRY)
 
@@ -46,21 +46,28 @@ static const uint8_t s_code[20] = {
   0x00, 0xbf,              // nop
 };
 
-// Exactly the reset vector and the added page.
-static void check_stub(uint32_t len, uint32_t mode, uint32_t clkdiv) {
-  const uint8_t *stub = s_img + len;
-  CHECK_EQ_U32(s_len, len + UF2_PAGE_SIZE);
-  CHECK_EQ_U32(ss_get(s_img + 4), (UF2_IMAGE_BASE + len) | 1);
+// The stub at at, and nothing changed but size bytes there and the reset vector.
+static void check_changes(uint32_t at, uint32_t size, uint32_t mode,
+                          uint32_t clkdiv) {
+  const uint8_t *stub = s_img + at;
+  CHECK_EQ_U32(at % 4, 0);  // or the code's literal loads would miss
+  CHECK_EQ_U32(ss_get(s_img + 4), (UF2_IMAGE_BASE + at) | 1);
   CHECK(memcmp(stub, s_code, sizeof(s_code)) == 0);
   CHECK_EQ_U32(ss_get(stub + 20), 0x400e000cu);
   CHECK_EQ_U32(ss_get(stub + 24), mode);
   CHECK_EQ_U32(ss_get(stub + 28), clkdiv);
   CHECK_EQ_U32(ss_get(stub + 32), ENTRY | 1);
-  for (uint32_t i = UF2_STUB_BYTES; i < UF2_PAGE_SIZE; i++)
+  for (uint32_t i = UF2_STUB_BYTES; i < size; i++)
     CHECK(stub[i] == 0xFF);
   memcpy(s_was + 4, s_img + 4, 4);
-  memcpy(s_was + len, stub, UF2_PAGE_SIZE);
+  memcpy(s_was + at, stub, size);
   CHECK(memcmp(s_was, s_img, CAP) == 0);
+}
+
+// In a page added to an image of len bytes.
+static void check_stub(uint32_t len, uint32_t mode, uint32_t clkdiv) {
+  CHECK_EQ_U32(s_len, len + UF2_PAGE_SIZE);
+  check_changes(len, UF2_PAGE_SIZE, mode, clkdiv);
 }
 
 // The result as a UF2 file, through all of uf2_plan.
@@ -87,7 +94,9 @@ static uf2_err_t plan_again(void) {
 
 static void test_adds_the_stub(void) {
   // From the first page of a sector to its last, and an image under 4 KB.
-  static const uint32_t lens[] = {0x200, 0xf00, 0x1100, LEN, 0x1f00, 0x2100};
+  // The last is pshell's.
+  static const uint32_t lens[] = {0x300, 0xf00, 0x1100, LEN, 0x1f00, 0x2100,
+                                  0x3af00};
   for (unsigned i = 0; i < sizeof(lens) / sizeof(lens[0]); i++) {
     build(lens[i]);
     CHECK_EQ_INT(run(3, 3), UF2_OK);
@@ -104,13 +113,40 @@ static void test_a_second_time(void) {
   build(LEN);
   CHECK_EQ_INT(run(3, 3), UF2_OK);
   REFUSED(UF2_ERR_START_UNKNOWN);
+  build(0x1000);
+  CHECK_EQ_INT(run(3, 3), UF2_OK);
+  REFUSED(UF2_ERR_START_UNKNOWN);
+}
+
+// No page left in the last sector: the zeros after the end block, if they
+// are enough.  The longest is pshell's image with one more page.
+static void test_full_sector(void) {
+  static const uint32_t lens[] = {0x1000, 0x2000, 0x3b000};
+  for (unsigned i = 0; i < sizeof(lens) / sizeof(lens[0]); i++)
+    for (uint32_t tail = 0; tail < UF2_PAGE_SIZE; tail += 4) {
+      uint32_t len = lens[i];
+      build(len);
+      ss_build_tail(s_img, len, tail);
+      s_cap = len;  // it does not grow, so it needs no more
+      if (tail < UF2_STUB_BYTES) {
+        REFUSED(UF2_ERR_NO_ROOM);
+        continue;
+      }
+      CHECK_EQ_INT(run(2, 5), UF2_OK);
+      CHECK_EQ_U32(s_len, len);
+      check_changes(len - tail, UF2_STUB_BYTES, 2, 5);
+      CHECK_EQ_INT(plan_again(), UF2_OK);
+      REFUSED(UF2_ERR_START_UNKNOWN);
+    }
+  // Not zeros: not padding.
+  for (uint32_t at = 0x1000 - SS_TAIL; at < 0x1000; at++) {
+    build(0x1000);
+    s_img[at] = 0xFF;
+    REFUSED(UF2_ERR_START_UNKNOWN);
+  }
 }
 
 static void test_room(void) {
-  build(0x1000);
-  REFUSED(UF2_ERR_NO_ROOM);
-  build(0x2000);
-  REFUSED(UF2_ERR_NO_ROOM);
   REFUSE_IF(UF2_ERR_NO_MEMORY, s_cap = LEN);
   REFUSE_IF(UF2_ERR_NO_MEMORY, s_cap = LEN + UF2_PAGE_SIZE - 1);
   build(LEN);
@@ -124,10 +160,10 @@ static void test_words(void) {
     for (uint32_t div = 0; div < 300; div++) {
       bool ok = mode <= 3 && div >= 3 && div <= 24;
       CHECK(uf2_xip_words_ok(mode, div) == ok);
-      build(0x200);
+      build(0x300);
       CHECK_EQ_INT(run(mode, div), ok ? UF2_OK : UF2_ERR_START_UNKNOWN);
       CHECK(ok || memcmp(s_was, s_img, CAP) == 0);
-      CHECK_EQ_U32(s_len, ok ? 0x300 : 0x200);
+      CHECK_EQ_U32(s_len, ok ? 0x400 : 0x300);
     }
   CHECK(!uf2_xip_words_ok(0xffffffffu, 3));
   CHECK(!uf2_xip_words_ok(3, 0xffffffffu));
@@ -190,7 +226,10 @@ static void test_items(void) {
     {0x00000244, UF2_ERR_START_UNKNOWN},  // ENTRY_POINT
     {0x00000205, UF2_ERR_START_UNKNOWN},  // ROLLING_WINDOW_DELTA
     {0x00000206, UF2_ERR_START_UNKNOWN},  // LOAD_MAP
-    {0x00000248, UF2_ERR_START_UNKNOWN},  // VERSION
+    {0x00000248, UF2_OK},                 // VERSION, as the SDK emits it
+    {0x01000248, UF2_ERR_START_UNKNOWN},  // ... counting an OTP row
+    {0x00010248, UF2_ERR_START_UNKNOWN},  // ... with the pad byte set
+    {0x000002c8, UF2_ERR_START_UNKNOWN},  // ... with a 16-bit size
     {0x00000242, UF2_ERR_START_UNKNOWN},  // a second IMAGE_TYPE
     {0x00000230, UF2_ERR_START_UNKNOWN},  // not known
     {0x000002fe, UF2_OK},                 // IGNORED
@@ -207,6 +246,11 @@ static void test_items(void) {
         REFUSED(more[i].want);
       }
     }
+  // VERSION of other sizes: none, and a rollback version with its OTP row.
+  const uint32_t bare[2] = {SS_PLAIN, 0x00000148};
+  REFUSE_IF(UF2_ERR_START_UNKNOWN, items(false, bare, 2));
+  const uint32_t rollback[4] = {SS_PLAIN, 0x01000348, 0x00010002, 0x00400001};
+  REFUSE_IF(UF2_ERR_START_UNKNOWN, items(false, rollback, 4));
   // The rare IMAGE_TYPE options uf2_plan lets through.
   uint32_t w = SS_PLAIN | 0x0800u << 16;  // extra security
   REFUSE_IF(UF2_ERR_START_UNKNOWN, items(false, &w, 1));
@@ -253,6 +297,7 @@ int main(int argc, char **argv) {
   (void)argv;
   test_adds_the_stub();
   test_a_second_time();
+  test_full_sector();
   test_room();
   test_words();
   test_lengths();

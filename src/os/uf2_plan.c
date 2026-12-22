@@ -36,6 +36,9 @@
 #define IMAGE_TYPE_WANT    0x1021u
 // The one word of the SDK's own IMAGE_TYPE item, no option set.
 #define IMAGE_TYPE_PLAIN   0x10210142u
+// The first word of the SDK's VERSION item: 2 words, no OTP rows, so no rollback
+// version.  The bootrom only compares the other word between IMAGE_DEFs.
+#define VERSION_PLAIN      0x00000248u
 #define FLASH_END          (UF2_IMAGE_BASE + 0x1000000u)  // the XIP window
 
 #define IMAGE_DEF_WINDOW 4096u  // the bootrom looks for a block here
@@ -197,7 +200,8 @@ static block_t parse_block(const uint8_t *img, uint32_t len, uint32_t off,
         if (item == ITEM_HASH_DEF || item == ITEM_HASH_VALUE ||
             item == ITEM_SIGNATURE || item == ITEM_SALT)
             b->sealed = true;
-        if (item != ITEM_IGNORED && !(pos == 4 && rd32(p + 4) == IMAGE_TYPE_PLAIN))
+        if (item != ITEM_IGNORED && rd32(p + pos) != VERSION_PLAIN &&
+            !(pos == 4 && rd32(p + pos) == IMAGE_TYPE_PLAIN))
             b->other = true;
         // The bootrom stops parsing at type 0x7f, then finds the size short
         // unless that was the one word left before LAST.

@@ -83,9 +83,10 @@ uf2_err_t uf2_plan_finish(uf2_plan_t *plan, const uint8_t *image);
 typedef struct {
     uint32_t end;  // of the block that ends highest in the image
     bool sealed;   // a hash, signature or salt item, in any block
-    bool plain;    // no item but IMAGE_TYPE (exactly an Arm secure RP2350 EXE)
-                   // and IGNORED: the bootrom takes SP and the entry point from
-                   // the vector table at the image's start
+    bool plain;    // no item but IMAGE_TYPE (exactly an Arm secure RP2350 EXE),
+                   // VERSION without a rollback version, and IGNORED: the
+                   // bootrom takes SP and the entry point from the vector
+                   // table at the image's start
 } uf2_boot_t;
 
 // Same errors as uf2_plan_finish(); info is set only on UF2_OK.

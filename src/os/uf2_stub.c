@@ -65,19 +65,24 @@ uf2_err_t uf2_add_start_stub(uint8_t *image, uint32_t *len, uint32_t cap,
         entry >= UF2_IMAGE_BASE + boot.end)
         return UF2_ERR_START_UNKNOWN;
 
-    if (n % SECTOR == 0)
-        return UF2_ERR_NO_ROOM;
-    if (cap - n < UF2_PAGE_SIZE)
+    uint32_t at = n, grow = UF2_PAGE_SIZE;
+    if (n % SECTOR == 0) {
+        at = (boot.end + 3) & ~3u;
+        grow = 0;
+        if (at > n || n - at < UF2_STUB_BYTES)
+            return UF2_ERR_NO_ROOM;
+    } else if (cap - n < grow) {
         return UF2_ERR_NO_MEMORY;
+    }
 
-    uint8_t *stub = image + n;
-    memset(stub, 0xFF, UF2_PAGE_SIZE);
+    uint8_t *stub = image + at;
+    memset(stub, 0xFF, grow);
     memcpy(stub, s_code, sizeof(s_code));
     wr32(stub + sizeof(s_code), XIP_WORDS);
     wr32(stub + sizeof(s_code) + 4, mode);
     wr32(stub + sizeof(s_code) + 8, clkdiv);
     wr32(stub + sizeof(s_code) + 12, entry);
-    wr32(image + 4, (UF2_IMAGE_BASE + n) | 1);
-    *len = n + UF2_PAGE_SIZE;
+    wr32(image + 4, (UF2_IMAGE_BASE + at) | 1);
+    *len = n + grow;
     return UF2_OK;
 }
