@@ -9,6 +9,9 @@
 #include "guest_slot.h"
 #include "uf2_stub.h"
 #include "hardware/regs/addressmap.h"
+#include "hardware/structs/nvic.h"
+#include "hardware/structs/scb.h"
+#include "hardware/structs/systick.h"
 #include "hardware/structs/watchdog.h"
 #include "hardware/sync.h"
 #include "hardware/watchdog.h"
@@ -29,6 +32,40 @@ static void set_error(guest_err_t err, uint32_t detail) {
     s_err_detail = detail;
 }
 
+// rom_chain_image(), entering the image as the boot ROM enters one after a
+// reset: interrupts on, but none enabled or pending.  The SDK's own wrapper
+// masks them around the call, and so for good in the guest: only start-up code
+// from SDK 2.2.0 on unmasks them.  An older guest then has no USB or timers and
+// hangs at the first thing that waits for one.
+static int chain_image(uint8_t *work, uint32_t work_size, uint32_t base, uint32_t size) {
+    rom_chain_image_fn chain =
+        (rom_chain_image_fn)rom_func_lookup_inline(ROM_FUNC_CHAIN_IMAGE);
+    uint32_t irq = save_and_disable_interrupts();
+    uint32_t systick = systick_hw->csr;
+    uint32_t enabled[2] = {nvic_hw->iser[0], nvic_hw->iser[1]};
+    systick_hw->csr = 0;
+    for (int i = 0; i < 2; i++) {
+        nvic_hw->icer[i] = ~0u;
+        nvic_hw->icpr[i] = ~0u;
+    }
+    scb_hw->icsr = M33_ICSR_PENDSVCLR_BITS | M33_ICSR_PENDSTCLR_BITS;
+    __dsb();
+    __isb();
+    bootrom_release_lock(BOOTROM_LOCK_ENABLE);
+    enable_interrupts();
+
+    int rc = chain(work, work_size, base, size);
+
+    // It did not start: PicoDeck boots on.
+    (void)save_and_disable_interrupts();
+    bootrom_acquire_lock_blocking(BOOTROM_LOCK_ENABLE);
+    for (int i = 0; i < 2; i++)
+        nvic_hw->iser[i] = enabled[i];
+    systick_hw->csr = systick;
+    restore_interrupts(irq);
+    return rc;
+}
+
 // Returns only if the guest did not start.
 static void start_guest(int slot) {
     if (!flash_protect_supported()) {
@@ -44,8 +81,8 @@ static void start_guest(int slot) {
     if (flash_protect_os(true)) {
         // The framebuffer is idle until display_init(), which expects it black.
         uint8_t *work = (uint8_t *)display_get_back_buffer();
-        int rc = rom_chain_image(work, CHAIN_WORK_AREA,
-                                 XIP_BASE + guest_slot_offset(slot), GUEST_SLOT_SIZE);
+        int rc = chain_image(work, CHAIN_WORK_AREA,
+                             XIP_BASE + guest_slot_offset(slot), GUEST_SLOT_SIZE);
         memset(work, 0, CHAIN_WORK_AREA);
         set_error(GUEST_ERR_START, (uint32_t)rc);
     } else {

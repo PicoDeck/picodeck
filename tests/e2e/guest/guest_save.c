@@ -9,6 +9,7 @@
 // and after, and makes two kinds of call that must be stopped.  Then it
 // prints a report over USB serial, repeated every second, and resets:
 //   GUEST start build=A hold=0
+//   GUEST entry primask=0 enabled=00000000,00000000
 //   GUEST atrans base=0x400000 size=0x400000
 //   GUEST bootram mode=3 clkdiv=3
 //   GUEST storage before=blank count=0      (or kept, or other)
@@ -19,6 +20,8 @@
 //   GUEST outside low=<sum>,<sum> other=<sum>,<sum> records=<sum>,<sum>
 //   GUEST own first=<sum>,<sum>
 //   GUEST end
+#include "guest_entry.h"
+
 #include "hardware/flash.h"
 #include "hardware/regs/addressmap.h"
 #include "hardware/structs/qmi.h"
@@ -228,6 +231,7 @@ int main(void) {
         // By address: the compiler would build s_build[12] into the code, and the
         // letter that the test writes into the file would never show.
         printf("GUEST start build=%.1s hold=0 nonce=%.8s\n", s_build + 12, s_build + 20);
+        print_entry();
         printf("GUEST atrans base=0x%06lx size=0x%06lx\n", (unsigned long)base,
                (unsigned long)size);
         printf("GUEST bootram mode=%lu clkdiv=%lu\n", (unsigned long)mode,

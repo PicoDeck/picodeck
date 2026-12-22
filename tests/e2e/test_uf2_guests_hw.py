@@ -454,8 +454,21 @@ def read_guest(target, timeout: float = 60.0, parse=None) -> tuple[dict, float]:
     raise TimeoutError(f"the guest's port gave no whole report: {text!r}")
 
 
+def parse_entry(text: str) -> tuple[int, ...]:
+    """PRIMASK and the enabled interrupts, as the guest was entered."""
+    m = re.search(r"entry primask=(\d) enabled=(\w{8}),(\w{8})", text)
+    return int(m[1]), int(m[2], 16), int(m[3], 16)
+
+
+# As the boot ROM enters a program after a reset: interrupts on, none enabled.
+# A guest built with an SDK before 2.2.0 never turns them on itself, and with
+# them off has no USB and hangs (MicroPython did, at its first save).
+CLEAN_ENTRY = (0, 0, 0)
+
+
 def parse_report(text: str) -> dict:
     r = {"build": re.search(r"build=(\w)", text)[1],
+         "entry": parse_entry(text),
          "base": int(re.search(r"atrans base=0x(\w+)", text)[1], 16),
          "refused": re.search(r"refused n=(\d) of 3", text)[1]}
     m = re.search(r"flash jedec=(\w+) sr=(\w\w),(\w\w)", text)
@@ -475,6 +488,7 @@ def parse_report(text: str) -> dict:
 def parse_save_report(text: str) -> dict:
     r = {"build": re.search(r"build=(\w)", text)[1],
          "nonce": re.search(r"nonce=(\d{8})", text)[1],
+         "entry": parse_entry(text),
          "base": int(re.search(r"atrans base=0x(\w+)", text)[1], 16),
          "xip": tuple(map(int, re.search(r"bootram mode=(\d+) clkdiv=(\d+)",
                                          text).groups())),
@@ -490,6 +504,7 @@ def parse_save_report(text: str) -> dict:
 
 
 SAVE_REPORT = """GUEST start build=B hold=0 nonce=01234567
+GUEST entry primask=1 enabled=0000000c,00000001
 GUEST atrans base=0x800000 size=0x400000
 GUEST bootram mode=3 clkdiv=3
 GUEST storage before=blank count=0
@@ -504,7 +519,8 @@ GUEST end"""
 
 def test_parse_save_report():
     assert parse_save_report(SAVE_REPORT) == {
-        "build": "B", "nonce": "01234567", "base": 0x800000, "xip": (3, 3),
+        "build": "B", "nonce": "01234567", "entry": (1, 0xc, 1),
+        "base": 0x800000, "xip": (3, 3),
         "ratio": 99, "before": ("blank", 0), "after": ("kept", 1),
         "beyond": ("stopped", "stopped"), "wrap": ("skipped", "ran"),
         "low": ("00000001",) * 2, "other": ("00000002",) * 2,
@@ -679,6 +695,7 @@ def test_2_install_run_and_return(target, record_property):
     slot = our_slot(info)
     r = S.report
     assert r["build"] == "A", r
+    assert r["entry"] == CLEAN_ENTRY, r
     assert r["base"] == 0x400000 * (1 + slot["slot"]), (r, slot)
     assert r["jedec"] == info["jedec"], (r, info)
     assert r["sr1"] & 0x7C == SR1_LOW_4MB, "the guest ran without the protection"
@@ -810,6 +827,7 @@ def check_question(text: str, old: dict | None, name: str):
 def check_saver(r: dict, slot: dict, build: str, runs: int):
     """One run of guest_save: its runs-th since its slot was erased."""
     assert (r["build"], r["nonce"]) == (build, NONCE), "another copy ran"
+    assert r["entry"] == CLEAN_ENTRY, r
     assert r["base"] == 0x400000 * (1 + slot["slot"]), (r, slot)
     assert r["before"] == (("kept", runs - 1) if runs > 1 else ("blank", 0)), r
     assert r["after"] == ("kept", runs), r
