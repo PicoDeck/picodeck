@@ -1,0 +1,33 @@
+#pragma once
+
+// Write protection of PicoDeck's part of flash (0-4 MB) in the flash chip
+// itself, on while a guest runs.  Only on the chip this was proven on, a
+// Winbond W25Q128: any other gets no status register write at all.
+//
+// Boot only, before the QMI PSRAM is set up and with Core 1 off: the bootrom's
+// XIP exit resets the PSRAM's window, and nothing may fetch from flash during
+// the direct-mode session.
+
+#include <stdbool.h>
+#include <stdint.h>
+
+#define FLASH_PROTECT_JEDEC 0xEF4018u  // W25Q128
+
+typedef struct {
+    uint32_t jedec;  // manufacturer << 16 | type << 8 | capacity
+    uint8_t sr1, sr2, sr3;
+} flash_chip_status_t;
+
+// Reads the chip's id and status, keeps them for flash_protect_boot_status(),
+// and lifts any protection: it outlives every reset but a loss of power.
+void flash_protect_boot(void);
+
+// As flash_protect_boot() found the chip, before it changed anything.
+const flash_chip_status_t *flash_protect_boot_status(void);
+
+// The chip is one that flash_protect_os() can protect.
+bool flash_protect_supported(void);
+
+// Protects or releases 0-4 MB, until power is lost.  True if the chip now
+// reads back exactly so.
+bool flash_protect_os(bool on);

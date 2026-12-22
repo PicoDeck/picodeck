@@ -293,6 +293,8 @@ add_executable(picodeck
     src/os/elf_plan.c
     src/os/uf2_plan.c
     src/os/guest_slot.c
+    src/os/guest_token.c
+    src/os/guest_boot.c
     src/os/fs_path.c
     src/os/open_session.c
     src/os/app_identity.c
@@ -424,6 +426,7 @@ add_executable(picodeck
     src/drivers/mod_player.c
     src/drivers/pio_psram.c
     src/drivers/qmi_psram.c
+    src/drivers/flash_protect.c
     src/drivers/pio_psram_bulk.c
     src/drivers/pio_psram_qpi.c
     third_party/mongoose/mongoose.c

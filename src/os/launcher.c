@@ -9,6 +9,7 @@
 #include "sim_hooks.h"
 #include "lua_runner.h"
 #include "native_loader.h"
+#include "guest_boot.h"
 #include "ota_update.h"
 #include "perf.h"
 #include "app_stack.h"
@@ -31,6 +32,7 @@
 #include "os_overlay.h"
 #include "screenshot.h"
 #include "system_menu.h"
+#include "text_wrap.h"
 #include "ui.h"
 #include "umm_malloc.h"
 #ifndef PICODECK_SIMULATOR
@@ -786,6 +788,55 @@ void launcher_apply_clock(uint32_t khz) {
 static volatile const char *s_running_app_name = NULL;
 static volatile uint32_t s_app_launch_time_ms = 0;
 
+// Hold a refusal on screen for 3 s (not in --test-mode); keep serving dev
+// commands meanwhile (still launcher context, no app running) so a screenshot
+// can capture it. A dev `exit` or `launch` ends the hold early; the launcher
+// loop then clears the exit and runs any pending launch.
+static void refusal_hold(void) {
+  for (int i = 0; i < 30 && !sim_test_mode(); i++) {
+    watchdog_update();
+    dev_commands_poll();
+    dev_commands_process();
+    if (dev_commands_wants_exit())
+      break;
+    sleep_ms(100);
+  }
+  // Back to the launcher, as at an app's exit (run_app_entry): a held Enter's
+  // repeats are press edges, and each would launch the app again.
+  kbd_hide_held();
+}
+
+// The last boot was to start (or install) a guest and could not: log why and
+// show it, once.
+static void show_guest_error(void) {
+  guest_err_t err = guest_boot_take_error();
+  if (err == GUEST_ERR_NONE)
+    return;
+  uint32_t code;
+  guest_boot_last_error(&code);
+  const char *text = guest_err_text(err);
+  char detail[40];
+  snprintf(detail, sizeof(detail), "Error %d, detail 0x%08lx", (int)err,
+           (unsigned long)code);
+  crashlog_write("GUEST FAILED", "UF2", text, detail);
+
+  display_set_font(0);
+  display_clear(COLOR_BLACK);
+  display_draw_text(8, 8, "Cannot run UF2 program:", COLOR_RED, COLOR_BLACK);
+  int y = 36;
+  int len = (int)strlen(text);
+  for (int pos = 0; pos >= 0; y += 12) {
+    int next = text_wrap_next_row(text, len, pos, 50);
+    char row[52];
+    snprintf(row, sizeof(row), "%.*s", (next < 0 ? len : next) - pos, text + pos);
+    display_draw_text(8, y, row, COLOR_WHITE, COLOR_BLACK);
+    pos = next;
+  }
+  display_draw_text(8, y + 4, detail, COLOR_GRAY, COLOR_BLACK);
+  display_flush();
+  refusal_hold();
+}
+
 // Refuse a launch: error.log entry, test-channel outcome, and a screen with
 // the reason held for 3 s (skipped in --test-mode).
 static void launcher_refuse(const app_entry_t *app, const char *title,
@@ -812,21 +863,7 @@ static void launcher_refuse(const app_entry_t *app, const char *title,
   display_draw_text(8, 64, heap, COLOR_GRAY, COLOR_BLACK);
   display_draw_text(8, 88, hint, COLOR_GRAY, COLOR_BLACK);
   display_flush();
-  // Hold the reason on screen; keep serving dev commands meanwhile (still
-  // launcher context, no app running) so a screenshot can capture it.
-  // A dev `exit` or `launch` ends the hold early; the launcher loop then
-  // clears the exit and runs any pending launch.
-  for (int i = 0; i < 30 && !sim_test_mode(); i++) {
-    watchdog_update();
-    dev_commands_poll();
-    dev_commands_process();
-    if (dev_commands_wants_exit())
-      break;
-    sleep_ms(100);
-  }
-  // Back to the launcher, as at an app's exit (run_app_entry): a held Enter's
-  // repeats are press edges, and each would launch the app again.
-  kbd_hide_held();
+  refusal_hold();
 }
 
 // Runs *app (a listed entry, or a hidden one launched from the dev console;
@@ -1351,6 +1388,7 @@ void launcher_run(void) {
   (void)0;
 #endif
 
+  show_guest_error();
   draw_current_view();
 
   while (true) {

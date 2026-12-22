@@ -317,6 +317,8 @@ set_source_files_properties(
                 ${PICODECK_ROOT}/third_party/miniz/miniz_tdef.c
                 ${PICODECK_ROOT}/third_party/miniz/miniz_zip.c
                 PROPERTIES COMPILE_OPTIONS "-Wno-error;-w")
+# Guest requests and failures in the watchdog scratch registers.
+picodeck_unit_test(test_guest_token SOURCES ${SRC}/os/guest_token.c)
 # Guest slot records; the CRC-32 is miniz's.
 picodeck_unit_test(test_guest_slot SOURCES ${SRC}/os/guest_slot.c
                 ${PICODECK_ROOT}/third_party/miniz/miniz.c

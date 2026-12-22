@@ -3,14 +3,14 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-#define OTA_MAGIC       0x4F544100u  // "OTA\0"
-#define OTA_SCRATCH_IDX 1            // Use scratch[1] — scratch[0] is boot-loop counter
+#include "boot_scratch.h"  // OTA_MAGIC, OTA_SCRATCH_IDX
+
 #define OTA_BIN_PATH  "/system/update.bin"
 #define OTA_HASH_PATH "/system/update.sha256"
 #define OTA_SIG_PATH  "/system/update.sig"
 
 // Check if an OTA update is pending (call very early in main).
-// Reads watchdog scratch[0] for OTA_MAGIC.
+// Reads watchdog scratch[OTA_SCRATCH_IDX] for OTA_MAGIC.
 bool ota_check_pending(void);
 
 // Apply the pending update. Must be called BEFORE Core 1 launch.
