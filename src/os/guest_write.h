@@ -30,9 +30,11 @@ typedef struct {
 bool guest_write_allowed(int slot, uint32_t off, uint32_t len);
 
 // Writes image and then rec (from guest_record_make(), for this image) into
-// slot.  staging is GUEST_SECTOR_SIZE bytes, word aligned, that the flash can be
-// programmed from; only it is written to.  GUEST_ERR_NONE only when both read back right; else the
-// slot has no valid record and *detail is the flash offset that failed.
+// slot.  For a program that saves (GUEST_FLAG_SAVES) the whole slot is erased
+// and checked blank first, else only what the image needs is erased.  staging is
+// GUEST_SECTOR_SIZE bytes, word aligned, that the flash can be programmed from;
+// only it is written to.  GUEST_ERR_NONE only when all of it read back right;
+// else the slot has no valid record and *detail is the offset that failed.
 // GUEST_ERR_REFUSED: guest_write_allowed() said no; nothing more was written.
 guest_err_t guest_write_install(const guest_flash_ops_t *ops, int slot,
                                 const uint8_t *image, const guest_record_t *rec,

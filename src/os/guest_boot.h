@@ -16,6 +16,11 @@
 // and returns only if that failed.
 void guest_boot_check(void);
 
+// The flash mode and clock divider the boot ROM started PicoDeck with, for a
+// guest's start stub (uf2_stub.h); the ROM's usual 3 and 3 if those it left
+// make no sense.
+void guest_xip_words(uint32_t *mode, uint32_t *clkdiv);
+
 // Resets Core 1 for good, from Core 0 with no spin lock held, and frees every
 // SDK spin lock: they are bytes in SRAM, so one that Core 1 held would stay
 // taken and hang Core 0 (its interrupts too: the keyboard's takes the timer's).
@@ -41,6 +46,10 @@ guest_err_t guest_boot_take_error(void);
 guest_err_t guest_boot_last_error(uint32_t *detail);
 
 #else  // the simulator runs no guests
+
+static inline void guest_xip_words(uint32_t *mode, uint32_t *clkdiv) {
+    *mode = *clkdiv = 3;
+}
 
 static inline guest_err_t guest_boot_take_error(void) { return GUEST_ERR_NONE; }
 static inline guest_err_t guest_boot_last_error(uint32_t *detail) {

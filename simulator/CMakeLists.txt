@@ -378,7 +378,10 @@ set(PICODECK_CORE_SOURCES
     ${PICODECK_ROOT}/src/os/native_loader.c
     ${PICODECK_ROOT}/src/os/elf_plan.c
     ${PICODECK_ROOT}/src/os/uf2_plan.c
+    ${PICODECK_ROOT}/src/os/uf2_patch.c
+    ${PICODECK_ROOT}/src/os/uf2_stub.c
     ${PICODECK_ROOT}/src/os/guest_slot.c
+    ${PICODECK_ROOT}/src/os/guest_image.c
     ${PICODECK_ROOT}/src/os/guest_token.c
     ${PICODECK_ROOT}/src/os/uf2_runner.c
     ${PICODECK_ROOT}/src/os/uf2_question.c

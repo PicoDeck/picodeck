@@ -9,6 +9,7 @@
 //
 // The report, one marker a line, repeated every second:
 //   GUEST start build=A hold=0
+//   GUEST entry primask=0 enabled=<2 words> pending=<3 words>  (as PicoDeck entered it)
 //   GUEST atrans base=0x400000 size=0x400000
 //   GUEST bootram <5 words>      (the bootrom's XIP setup for this image)
 //   GUEST flash jedec=ef4018 sr=34,02,60
@@ -16,6 +17,8 @@
 //   GUEST slot off=0x7f0000 ... program ran=1 changed=1 erase ran=1 changed=1
 //   GUEST refused n=3 of 3
 //   GUEST end
+#include "guest_entry.h"
+
 #include "hardware/regs/addressmap.h"
 #include "hardware/structs/qmi.h"
 #include "hardware/structs/timer.h"
@@ -299,6 +302,7 @@ int main(void) {
         reports++;
         printf("GUEST start build=%s hold=%d uptime_ms=%lu\n", s_build + 12,
                GUEST_HOLD, (unsigned long)to_ms_since_boot(get_absolute_time()));
+        print_entry();
         printf("GUEST atrans base=0x%06lx size=0x%06lx\n",
                (unsigned long)(s_atrans & QMI_ATRANS0_BASE_BITS) * SECTOR,
                (unsigned long)((s_atrans & QMI_ATRANS0_SIZE_BITS) >>

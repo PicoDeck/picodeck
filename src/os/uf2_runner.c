@@ -1,6 +1,10 @@
 #include "uf2_runner.h"
 
 #include "crashlog.h"
+#include "guest_boot.h"
+#include "guest_image.h"
+#include "guest_install.h"
+#include "guest_slot.h"
 #include "guest_token.h"
 #include "launcher.h"
 #include "os.h"
@@ -12,8 +16,6 @@
 #include "hardware/watchdog.h"
 
 #ifndef PICODECK_SIMULATOR
-#include "guest_boot.h"
-#include "guest_install.h"
 #include "ui.h"
 #include "../drivers/flash_protect.h"
 #endif
@@ -24,11 +26,20 @@
 #define TITLE "Cannot run UF2 program:"
 #define READ_CHUNK (32u * 1024u)
 
+// So a record can hold any path the launcher has ("/" and the NUL included).
+_Static_assert(sizeof(((app_entry_t *)0)->path) +
+                   sizeof(((app_entry_t *)0)->main_file) <= GUEST_PATH_MAX,
+               "guest_record_t.path");
+
 // One allocation: the runner is on the launcher's 4 KB main stack.
 typedef struct {
     uf2_plan_t plan;
-    char path[200];
-    int maybe_slot;  // may hold this image already (GUEST_MATCH_IMAGE), or -1
+    char path[GUEST_PATH_MAX];
+    guest_record_t recs[GUEST_SLOT_COUNT];
+    guest_record_t rec;  // the new one
+    int slot;            // where this program is, or would go
+    guest_match_t match;  // what that slot's record says of the file
+    guest_image_t made;
     char msg[UF2_QUESTION_MAX];
     uint8_t chunk[READ_CHUNK];
 } job_t;
@@ -80,32 +91,37 @@ static uf2_err_t load(job_t *job, uint32_t size, uint8_t *image, uint32_t cap,
     return err;
 }
 
-#ifndef PICODECK_SIMULATOR
-static bool confirm(job_t *job, const char *name) {
-    uf2_question(job->msg, name, sdcard_is_exfat());
-    return ui_confirm(job->msg);
-}
-#endif
-
-// With the file checked and its image in PSRAM.
+// With the file checked, and its image as it would be written in PSRAM.
 static bool start(const app_entry_t *app, job_t *job, const sdcard_stat_t *st,
                   const uint8_t *image) {
+    const guest_record_t *old = &job->recs[job->slot];
+#ifndef PICODECK_SIMULATOR
+    if (job->made.there)
+        guest_boot_request(job->slot);
+#endif
+    if (!guest_record_make(&job->rec, job->path, guest_next_seq(job->recs),
+                           st->size, guest_mtime(st), job->made.len,
+                           job->made.crc, job->made.file_crc,
+                           guest_image_flags(&job->made))) {
+        refuse(app, "The path of this file is too long.", job->path);
+        return false;
+    }
 #ifdef PICODECK_SIMULATOR
-    (void)st;
-    (void)image;
+    (void)old;
     refuse(app, "This program is fine, but starting it needs hardware", job->path);
     return false;
 #else
-    uint32_t crc = guest_image_crc(image, job->plan.image_len);
-    if (job->maybe_slot >= 0 &&
-        guest_slot_has_image(job->maybe_slot, job->plan.image_len, crc))
-        guest_boot_request(job->maybe_slot);
-    if (!confirm(job, app->name))
+    const uf2_ask_t ask = {
+        .name = app->name,
+        .exfat = sdcard_is_exfat(),
+        .saves = job->made.saves,
+        .loss = guest_slot_loss(old, job->path),
+        .old_path = old->path,
+    };
+    uf2_question(job->msg, &ask);
+    if (!ui_confirm(job->msg))
         return true;
-    const char *why = guest_install(app->name, job->path, st->size,
-                                    guest_mtime(st), image, job->plan.image_len,
-                                    crc);
-    refuse(app, why, job->path);
+    refuse(app, guest_install(app->name, job->slot, image, &job->rec), job->path);
     return false;
 #endif
 }
@@ -122,11 +138,20 @@ static bool run_checked(const app_entry_t *app, job_t *job) {
         refuse(app, guest_err_text(GUEST_ERR_CHIP), job->path);
         return false;
     }
-    int slot = -1;
-    guest_match_t match = guest_installed(job->path, st.size, guest_mtime(&st), &slot);
-    if (match == GUEST_MATCH_FILE)
-        guest_boot_request(slot);
-    job->maybe_slot = slot;
+    if (!flash_status_can_protect(flash_protect_last_status())) {
+        refuse(app, "The flash chip's settings would let a program lift PicoDeck's "
+                    "write protection, so it won't run UF2 programs.", job->path);
+        return false;
+    }
+#endif
+    guest_records_read(job->recs);
+    job->slot = guest_slot_choose(job->recs, job->path);
+    job->match = GUEST_MATCH_NONE;
+#ifndef PICODECK_SIMULATOR
+    job->match = guest_record_match(&job->recs[job->slot], job->path, st.size,
+                                    guest_mtime(&st), sdcard_no_rtc_time());
+    if (job->match == GUEST_MATCH_FILE)
+        guest_boot_request(job->slot);
 #endif
     // A cut-off copy, before spending the time to read it.
     if (st.size == 0 || st.size % UF2_BLOCK_SIZE != 0) {
@@ -136,7 +161,8 @@ static bool run_checked(const app_entry_t *app, job_t *job) {
 
     show_checking(app->name);
     uint32_t blocks = st.size / UF2_BLOCK_SIZE;
-    uint32_t cap = blocks < UF2_MAX_PAGES ? blocks * UF2_PAGE_SIZE : UF2_SLOT_SIZE;
+    // And a page for the start stub of a program that saves.
+    uint32_t cap = blocks < UF2_MAX_PAGES ? (blocks + 1) * UF2_PAGE_SIZE : UF2_SLOT_SIZE;
     for (;;) {
         uint8_t *image = umm_malloc(cap);
         if (!image) {
@@ -145,19 +171,23 @@ static bool run_checked(const app_entry_t *app, job_t *job) {
         }
         bool read_ok;
         uf2_err_t err = load(job, st.size, image, cap, &read_ok);
+        if (err == UF2_OK && read_ok)
+            err = uf2_plan_finish(&job->plan, image);
+        watchdog_update();
+        if (err == UF2_OK && read_ok) {
+            uint32_t mode, clkdiv;
+            guest_xip_words(&mode, &clkdiv);
+            err = guest_image_prepare(&job->made, image, job->plan.image_len, cap,
+                                      job->slot, mode, clkdiv,
+                                      &job->recs[job->slot], job->path, job->match);
+        }
+        watchdog_update();
         // An image with gaps is larger than its file's data.
         if (err == UF2_ERR_NO_MEMORY && cap < UF2_SLOT_SIZE) {
             umm_free(image);
             cap = UF2_SLOT_SIZE;
             continue;
         }
-        if (err == UF2_OK && read_ok)
-            err = uf2_plan_finish(&job->plan, image);
-        watchdog_update();
-        if (err == UF2_OK && read_ok &&
-            uf2_scan_flash_writers(image, job->plan.image_len))
-            err = UF2_ERR_SAVES_TO_FLASH;
-        watchdog_update();
 
         bool ok = err == UF2_OK && read_ok && start(app, job, &st, image);
         umm_free(image);

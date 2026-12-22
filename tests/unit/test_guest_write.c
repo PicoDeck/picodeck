@@ -20,7 +20,7 @@ typedef struct {
   int slot;
   uint32_t outside;    // operations outside the slot and its record
   uint32_t erases, small_erases;
-  uint32_t max_gap, last_done;
+  uint32_t max_gap, last_done, total, calls;
   bool shown_first;    // the progress screen came before the first operation
 } flash_t;
 
@@ -73,6 +73,8 @@ static void f_progress(void *ctx, uint32_t done, uint32_t total) {
   if (done == 0 && s_f.ops == 0) s_f.shown_first = true;
   if (done - s_f.last_done > s_f.max_gap) s_f.max_gap = done - s_f.last_done;
   s_f.last_done = done;
+  s_f.total = total;
+  s_f.calls++;
 }
 
 static const guest_flash_ops_t k_ops = {f_erase, f_program, f_read, f_progress, NULL};
@@ -81,10 +83,13 @@ static const guest_record_t *rec_at(int slot) {
   return (const guest_record_t *)(s_f.mem + guest_record_offset(slot));
 }
 
+static bool s_saves;  // what the installed program is
+
 static guest_record_t new_rec(uint32_t len) {
   guest_record_t r;
   CHECK(guest_record_make(&r, NEW_PATH, 9, 1000, 77, len,
-                          guest_crc32(0, s_image, len), 0));
+                          guest_crc32(0, s_image, len), 0xF11Eu,
+                          s_saves ? GUEST_FLAGS_SAVES : 0));
   return r;
 }
 
@@ -100,7 +105,7 @@ static void reset(int slot) {
   for (int i = 0; i < GUEST_SLOT_COUNT; i++) {
     memset(mem + guest_slot_offset(i), 0x11, 2 * GUEST_ERASE_BLOCK);
     guest_record_t r;
-    CHECK(guest_record_make(&r, OLD_PATH, (uint32_t)i + 1, 5, 5, 4096, 0, 0));
+    CHECK(guest_record_make(&r, OLD_PATH, (uint32_t)i + 1, 5, 5, 4096, 0, 0, 0));
     guest_record_complete(&r);
     memcpy(mem + guest_record_offset(i), &r, sizeof r);
   }
@@ -108,7 +113,16 @@ static void reset(int slot) {
 
 static guest_err_t install(int slot, uint32_t len, uint32_t *detail) {
   guest_record_t r = new_rec(len);
+  s_f.last_done = 0;
   return guest_write_install(&k_ops, slot, s_image, &r, s_staging, detail);
+}
+
+// The whole slot after len bytes is as it was erased.
+static bool rest_blank(int slot, uint32_t len) {
+  const uint8_t *p = s_f.mem + guest_slot_offset(slot);
+  for (uint32_t i = len; i < GUEST_SLOT_SIZE; i++)
+    if (p[i] != 0xFF) return false;
+  return true;
 }
 
 static bool image_there(int slot, uint32_t len) {
@@ -136,9 +150,75 @@ static void test_happy(void) {
       CHECK_EQ_U32(s_f.small_erases, 1);
       CHECK_EQ_U32(s_f.erases, 1 + (k_len[i] + GUEST_ERASE_BLOCK - 1) / GUEST_ERASE_BLOCK);
       CHECK(s_f.max_gap <= GUEST_SECTOR_SIZE);
+      CHECK_EQ_U32(s_f.last_done, s_f.total);
       CHECK(s_f.shown_first);
     }
   }
+}
+
+// A program that saves finds its slot blank, whatever was there.
+static void test_whole_slot(void) {
+  static const uint32_t k_len[] = {256, GUEST_ERASE_BLOCK, sizeof s_image};
+  s_saves = true;
+  for (int slot = 0; slot < GUEST_SLOT_COUNT; slot++) {
+    for (unsigned i = 0; i < sizeof k_len / sizeof k_len[0]; i++) {
+      reset(slot);
+      // Files of an earlier program, up to the slot's last byte.
+      memset(s_f.mem + guest_slot_offset(slot) + 0x100000, 0x22, 4096);
+      s_f.mem[guest_slot_offset(slot) + GUEST_SLOT_SIZE - 1] = 0;
+      uint32_t detail = 0;
+      CHECK_EQ_INT(install(slot, k_len[i], &detail), GUEST_ERR_NONE);
+      CHECK(image_there(slot, k_len[i]));
+      CHECK(rest_blank(slot, k_len[i]));
+      CHECK(guest_record_saves(rec_at(slot)));
+      CHECK_EQ_U32(s_f.outside, 0);
+      CHECK_EQ_U32(s_f.erases, 1 + GUEST_SLOT_SIZE / GUEST_ERASE_BLOCK);
+      CHECK_EQ_U32(s_f.small_erases, 1);
+      // The screen moves with every block erased.
+      CHECK(s_f.max_gap <= GUEST_ERASE_BLOCK);
+      CHECK(s_f.calls >= GUEST_SLOT_SIZE / GUEST_ERASE_BLOCK);
+      CHECK_EQ_U32(s_f.last_done, s_f.total);
+      CHECK(s_f.shown_first);
+    }
+  }
+  s_saves = false;
+}
+
+// Saving program, then one that does not save, then another that does: the
+// first one's files must not turn up in the last one's storage.
+static void test_old_files_are_not_handed_on(void) {
+  uint8_t *file = s_f.mem + guest_slot_offset(0) + 0x200000;
+  uint32_t detail;
+  reset(0);
+  s_saves = true;
+  CHECK_EQ_INT(install(0, 4096, &detail), GUEST_ERR_NONE);
+  memset(file, 0x33, 4096);
+  s_saves = false;
+  CHECK_EQ_INT(install(0, 4096, &detail), GUEST_ERR_NONE);
+  CHECK_EQ_INT(file[0], 0x33);  // only what it needs is erased for this one
+  CHECK(!guest_record_saves(rec_at(0)));
+  s_saves = true;
+  CHECK_EQ_INT(install(0, 4096, &detail), GUEST_ERR_NONE);
+  CHECK(rest_blank(0, 4096));
+  s_saves = false;
+}
+
+// Storage that would not erase is a failed copy: the program would take what
+// is left there for its own files.
+static void test_storage_that_does_not_erase(void) {
+  s_saves = true;
+  static const uint32_t k_at[] = {GUEST_ERASE_BLOCK, GUEST_SLOT_SIZE - GUEST_ERASE_BLOCK};
+  for (unsigned i = 0; i < 2; i++) {
+    reset(1);
+    s_f.stuck_off = guest_slot_offset(1) + k_at[i];
+    s_f.mem[s_f.stuck_off + GUEST_ERASE_BLOCK - 1] = 0x7F;
+    uint32_t detail = 0;
+    CHECK_EQ_INT(install(1, 4096, &detail), GUEST_ERR_VERIFY);
+    CHECK_EQ_U32(detail, s_f.stuck_off);
+    CHECK(!guest_record_valid(rec_at(1)));
+    CHECK(guest_record_valid(rec_at(0)));
+  }
+  s_saves = false;
 }
 
 static void test_leaves_the_rest_alone(void) {
@@ -183,7 +263,7 @@ static void test_record_that_does_not_erase(void) {
   CHECK_EQ_INT(s_f.mem[guest_slot_offset(0)], 0x11);
 }
 
-static void test_power_cut(void) {
+static void power_cut(void) {
   const uint32_t len = GUEST_ERASE_BLOCK + 3 * 4096;
   reset(0);
   uint32_t detail;
@@ -201,12 +281,20 @@ static void test_power_cut(void) {
         valid++;
         CHECK_STR(rec_at(0)->path, NEW_PATH);
         CHECK(image_there(0, len));
+        CHECK(!s_saves || rest_blank(0, len));
       }
       CHECK(guest_record_valid(rec_at(1)));
       CHECK_EQ_U32(s_f.outside, 0);
     }
   }
   CHECK_EQ_U32(valid, 1);  // only when nothing was cut
+}
+
+static void test_power_cut(void) {
+  power_cut();
+  s_saves = true;
+  power_cut();
+  s_saves = false;
 }
 
 static void test_guard(void) {
@@ -260,7 +348,13 @@ int main(void) {
   for (uint32_t i = 0; i < sizeof s_image; i++)
     s_image[i] = (uint8_t)(i * 31 + (i >> 8) * 7);
   test_happy();
+  test_whole_slot();
+  test_old_files_are_not_handed_on();
+  test_storage_that_does_not_erase();
   test_leaves_the_rest_alone();
+  s_saves = true;
+  test_leaves_the_rest_alone();
+  s_saves = false;
   test_verify_failure();
   test_record_that_does_not_erase();
   test_power_cut();

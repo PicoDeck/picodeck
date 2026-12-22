@@ -20,7 +20,6 @@
 #include "../drivers/display.h"
 #include "../drivers/keyboard.h"
 #include "../drivers/wifi.h"
-#include "umm_malloc.h"
 #include "hardware/flash.h"
 #include "hardware/sync.h"
 #include "hardware/watchdog.h"
@@ -35,41 +34,10 @@ extern _Atomic bool g_core1_pause;
 extern _Atomic bool g_core1_paused;
 #define CORE1_PAUSE_MS 3000  // a TLS handshake can keep it busy that long
 
-typedef struct {
-    guest_record_t recs[GUEST_SLOT_COUNT];
-    guest_record_t rec;
-} records_t;
-
-static const guest_record_t *record(int slot) {
-    return (const guest_record_t *)(XIP_BASE + guest_record_offset(slot));
-}
-
-guest_match_t guest_installed(const char *path, uint32_t file_size,
-                              uint32_t mtime, int *slot) {
-    for (int i = 0; i < GUEST_SLOT_COUNT; i++) {
-        guest_match_t m = guest_record_match(record(i), path, file_size, mtime,
-                                             sdcard_no_rtc_time());
-        if (m != GUEST_MATCH_NONE) {
-            *slot = i;
-            return m;
-        }
-    }
-    return GUEST_MATCH_NONE;
-}
-
-bool guest_slot_has_image(int slot, uint32_t image_len, uint32_t image_crc) {
-    return guest_record_has_image(record(slot), image_len, image_crc);
-}
-
-uint32_t guest_image_crc(const uint8_t *image, uint32_t image_len) {
-    uint32_t crc = 0;
-    for (uint32_t off = 0; off < image_len; off += GUEST_ERASE_BLOCK) {
-        uint32_t n = image_len - off;
-        crc = guest_crc32(crc, image + off,
-                          n < GUEST_ERASE_BLOCK ? n : GUEST_ERASE_BLOCK);
-        watchdog_update();
-    }
-    return crc;
+void guest_records_read(guest_record_t recs[GUEST_SLOT_COUNT]) {
+    for (int i = 0; i < GUEST_SLOT_COUNT; i++)
+        memcpy(&recs[i], (const void *)(XIP_BASE + guest_record_offset(i)),
+               sizeof(recs[i]));
 }
 
 // ── After Core 1 has stopped ────────────────────────────────────────────────
@@ -152,33 +120,19 @@ static bool pause_core1(void) {
     return paused;
 }
 
-const char *guest_install(const char *name, const char *path,
-                          uint32_t file_size, uint32_t mtime,
-                          const uint8_t *image, uint32_t image_len,
-                          uint32_t image_crc) {
+const char *guest_install(const char *name, int slot, const uint8_t *image,
+                          const guest_record_t *rec) {
     // The PSRAM would stop answering at the first flash operation (above).
     if (flash_devinfo_get_cs_size(1) != FLASH_DEVINFO_SIZE_NONE)
         return "This board tells its boot ROM about its PSRAM, so PicoDeck can't run UF2 programs.";
-    records_t *r = umm_malloc(sizeof(*r));
-    if (!r)
-        return "Not enough free memory to copy this program. Reboot and try again.";
-    for (int i = 0; i < GUEST_SLOT_COUNT; i++)
-        r->recs[i] = *record(i);
-    int slot = guest_slot_choose(r->recs, path);
-    if (!guest_record_make(&r->rec, path, guest_next_seq(r->recs), file_size,
-                           mtime, image_len, image_crc, 0)) {
-        umm_free(r);
-        return "The path of this file is too long.";
-    }
-    printf("[GUEST] Installing %s into slot %d (%lu bytes)\n", path, slot,
-           (unsigned long)image_len);
+    printf("[GUEST] Installing %s into slot %d (%lu bytes%s)\n", rec->path, slot,
+           (unsigned long)rec->image_len,
+           rec->flags & GUEST_FLAG_SAVES ? ", saves to flash" : "");
 
     // Paused first, so that it is not stopped inside a mutex (umm, the SD
     // card, stdio, the players) that something below, or an interrupt, takes.
-    if (!pause_core1()) {
-        umm_free(r);
+    if (!pause_core1())
         return "PicoDeck is busy. Turn WiFi off or reboot, then try again.";
-    }
     audio_output_stop();
     // Keeps the CYW43 driver's interrupt work (WiFi and Bluetooth) out for good.
     wifi_bus_hold(true);
@@ -186,5 +140,5 @@ const char *guest_install(const char *name, const char *path,
     display_set_font(0);
     display_wait_for_flush();
     guest_core1_stop();
-    write_and_boot(name, slot, image, &r->rec);
+    write_and_boot(name, slot, image, rec);
 }

@@ -61,6 +61,8 @@ picodeck_unit_test(test_font SOURCES ${SRC}/fonts/font.c ${SRC}/fonts/font_6x8.c
                    ${SRC}/fonts/font_8x12.c INCLUDES ${SRC}/fonts)
 picodeck_unit_test(test_elf_plan SOURCES ${SRC}/os/elf_plan.c)
 picodeck_unit_test(test_uf2_plan SOURCES ${SRC}/os/uf2_plan.c)
+picodeck_unit_test(test_uf2_patch SOURCES ${SRC}/os/uf2_patch.c)
+picodeck_unit_test(test_uf2_stub SOURCES ${SRC}/os/uf2_stub.c ${SRC}/os/uf2_plan.c)
 picodeck_unit_test(test_fs_path SOURCES ${SRC}/os/fs_path.c)
 picodeck_unit_test(test_open_session SOURCES ${SRC}/os/open_session.c ${SRC}/os/fs_path.c
                    ${SRC}/os/mv_path.c ${CMAKE_CURRENT_SOURCE_DIR}/fakes/umm_fake.c
@@ -324,6 +326,14 @@ set_source_files_properties(
 picodeck_unit_test(test_guest_token SOURCES ${SRC}/os/guest_token.c)
 # Guest slot records; the CRC-32 is miniz's.
 picodeck_unit_test(test_guest_slot SOURCES ${SRC}/os/guest_slot.c
+                ${PICODECK_ROOT}/third_party/miniz/miniz.c
+                ${PICODECK_ROOT}/third_party/miniz/miniz_tinfl.c
+                ${PICODECK_ROOT}/third_party/miniz/miniz_tdef.c
+                INCLUDES ${PICODECK_ROOT}/third_party/miniz
+                ${CMAKE_BINARY_DIR}/generated/miniz)
+# What is written there: a program that saves is patched and gets a stub.
+picodeck_unit_test(test_guest_image SOURCES ${SRC}/os/guest_image.c ${SRC}/os/guest_slot.c
+                ${SRC}/os/uf2_plan.c ${SRC}/os/uf2_patch.c ${SRC}/os/uf2_stub.c
                 ${PICODECK_ROOT}/third_party/miniz/miniz.c
                 ${PICODECK_ROOT}/third_party/miniz/miniz_tinfl.c
                 ${PICODECK_ROOT}/third_party/miniz/miniz_tdef.c
