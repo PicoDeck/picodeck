@@ -25,6 +25,7 @@ For performance-critical applications or those who prefer C, PicoDeck supports [
 - [Lua SDK Reference](Lua-SDK-Reference.md) — every `picocalc.*` module: display and graphics, 3D, character-cell grids ([chargrid](API-Chargrid.md)), audio, input and [gamepads](API-Gamepad.md) (including Bluetooth controllers), networking, files and more.
 - [Simulator and Testing](Simulator-and-Testing.md) — run and test apps on your computer, or [in your browser](https://picodeck.net/try/), without a device.
 - [Publishing Apps](Publishing-Apps.md) — put your app in the app store.
+- [Running UF2 Programs](UF2-Guests.md) — start other PicoCalc firmware from the launcher.
 - [Crash Logging and Watchdog](Crash-Logging-and-Watchdog.md) — what the device records when an app misbehaves.
 
 ## Screenshots

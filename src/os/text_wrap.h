@@ -40,3 +40,17 @@ int text_wrap_segments(const char *text, int text_len, int max_cols,
 //          ending in a newline has one more, empty, row (at text_len).
 //          max_cols <= 0 makes the whole text one row.
 int text_wrap_next_row(const char *text, int text_len, int pos, int max_cols);
+
+// The OS dialogs (ui.c).  Here so that a host test can check that a message
+// fits: ui_confirm does not show the lines after DLG_MAX_LINES.
+#define DLG_W         280                // box width, px
+#define DLG_COLS      ((DLG_W - 20) / 6)
+#define DLG_MAX_LINES 20  // 44 + 20 * 12 + 18 = 302: the tallest box on the panel
+
+// One line of a message `cols` wide: *len characters of msg, broken at a
+// newline, or at a word boundary when it does not fit. Returns where the next
+// line starts.
+const char *dlg_next_line(const char *msg, int cols, int *len);
+
+// The lines a message takes, at most max_lines.
+int dlg_count_lines(const char *msg, int cols, int max_lines);

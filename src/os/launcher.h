@@ -4,10 +4,11 @@
 #include <stdint.h>
 
 #include "file_types.h"
+#include "launcher_types.h"
 
-// Allocates the app table and scans /apps/ (app.json, icons). main() calls
-// it before the boot splash hands over, so the scan runs during the
-// animation; launcher_run() calls it when nothing has. Once per boot.
+// Allocates the app table and scans /apps/ (app.json, icons) and /pico2-apps.
+// main() calls it before the boot splash hands over, so the scan runs during
+// the animation; launcher_run() calls it when nothing has. Once per boot.
 void launcher_prepare(void);
 
 // Runs the app launcher loop (never returns).
@@ -68,6 +69,13 @@ bool launcher_app_input_since_start(void);
 
 // Get milliseconds since the current app was launched (0 if no app running)
 uint32_t launcher_get_app_uptime_ms(void);
+
+// Refuse a launch: error.log entry, test-channel outcome, and a screen with
+// the reason held for 3 s (skipped in --test-mode). reason and detail wrap;
+// heap and hint are one line each. From the launcher's side only (the runner).
+void launcher_refuse(const app_entry_t *app, const char *title,
+                     const char *reason, const char *detail,
+                     const char *heap, const char *hint);
 
 // Change system clock (handles voltage, peripherals, Core 1 pause).
 // khz=0 resets to the default 200 MHz.

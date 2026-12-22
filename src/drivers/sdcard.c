@@ -170,6 +170,8 @@ bool sdcard_is_mounted(void) {
     return s_mounted;
 }
 
+bool sdcard_is_exfat(void) { return s_mounted && s_fs.fs_type == FS_EXFAT; }
+
 bool sdcard_ensure_ready(void) {
     if (!s_mounted) return false;
 
@@ -687,6 +689,16 @@ bool sdcard_copy(const char *src, const char *dst,
     if (fdst) umm_free(fdst);
     if (buf) umm_free(buf);
     return ok;
+}
+
+uint32_t sdcard_no_rtc_time(void) {
+#if FF_FS_NORTC
+    // As ff.c's GET_FATTIME().
+    return (uint32_t)(FF_NORTC_YEAR - 1980) << 25 | (uint32_t)FF_NORTC_MON << 21 |
+           (uint32_t)FF_NORTC_MDAY << 16;
+#else
+    return 0;
+#endif
 }
 
 bool sdcard_stat(const char *path, sdcard_stat_t *out) {

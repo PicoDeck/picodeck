@@ -980,6 +980,32 @@ class HwTarget(Target):
 
     # -- reboot / flash --
 
+    def wait_gone(self, timeout: float) -> bool:
+        """The port disappears (the device resets). Stop the monitor first."""
+        deadline = time.monotonic() + timeout
+        while self._port_present():
+            if time.monotonic() >= deadline:
+                return False
+            time.sleep(0.05)
+        return True
+
+    def wait_back(self, timeout: Optional[float] = None) -> bool:
+        """The port is there and PicoDeck answers a ping (default
+        boot_timeout); the monitor runs again then."""
+        deadline = time.monotonic() + (timeout or self.boot_timeout)
+        while True:
+            if self._port_present():
+                try:
+                    self._start_monitor()
+                    if self.ping(timeout=2.0):
+                        return True
+                except Exception:
+                    pass
+                self._stop_monitor()
+            if time.monotonic() >= deadline:
+                return False
+            time.sleep(self.poll_interval)
+
     def reboot(self, exit_running: bool = True):
         """Reboot and wait for the launcher. The firmware honours `reboot`
         mid-app (the app dies without teardown), so the backend exits it
@@ -1004,23 +1030,10 @@ class HwTarget(Target):
             ser.close()
         except Exception as e:
             raise HwTargetError(f"reboot: {e}") from e
-        drop_deadline = time.monotonic() + 10.0
-        while time.monotonic() < drop_deadline and self._port_present():
-            time.sleep(0.05)
-        deadline = time.monotonic() + self.boot_timeout
-        while True:
-            if self._port_present():
-                try:
-                    self._start_monitor()
-                    if self.ping(timeout=2.0):
-                        break
-                except Exception:
-                    pass
-                self._stop_monitor()
-            if time.monotonic() >= deadline:
-                raise HwTargetError(f"device did not come back within "
-                                    f"{self.boot_timeout}s of `reboot`")
-            time.sleep(self.poll_interval)
+        self.wait_gone(10.0)
+        if not self.wait_back():
+            raise HwTargetError(f"device did not come back within "
+                                f"{self.boot_timeout}s of `reboot`")
         after = self.status()["uptime_ms"]
         if after >= before:
             raise HwTargetError(f"reboot ignored: uptime {before} -> {after} ms")

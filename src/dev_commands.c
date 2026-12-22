@@ -6,6 +6,7 @@
 #include "dev_ops.h"
 #include "drivers/audio.h"
 #include "drivers/display.h"
+#include "drivers/flash_protect.h"
 #include "drivers/kbd_i2c.h"
 #include "drivers/keyboard.h"
 #include "drivers/mp3_player.h"
@@ -15,6 +16,8 @@
 #include "drivers/sound.h"
 #include "drivers/wifi.h"
 #include "os/launcher.h"
+#include "os/guest_boot.h"
+#include "os/guest_slot.h"
 #include "os/app_stack.h"
 #include "os/os.h"
 #include "os/core0_idle.h"
@@ -544,6 +547,29 @@ static void dev_xipstat(const char *arg) {
            (unsigned long)(clock_get_hz(clk_sys) / 1000u));
 }
 
+// `guest`: the flash chip as this boot found it and as it left it (now_sr;
+// 00,02 is unprotected), the guest slots' records and
+// the last guest failure.
+static void dev_guest(void) {
+    const flash_chip_status_t *f = flash_protect_boot_status();
+    const flash_chip_status_t *now = flash_protect_last_status();
+    uint32_t detail;
+    guest_err_t err = guest_boot_last_error(&detail);
+    printf("[DEV] Guest: jedec=%06lx supported=%d boot_sr=%02x,%02x,%02x "
+           "now_sr=%02x,%02x err=%d detail=0x%08lx %s\n",
+           (unsigned long)f->jedec, flash_protect_supported(), f->sr1, f->sr2,
+           f->sr3, now->sr1, now->sr2, (int)err, (unsigned long)detail, guest_err_text(err));
+    for (int i = 0; i < GUEST_SLOT_COUNT; i++) {
+        const guest_record_t *r =
+            (const guest_record_t *)(XIP_BASE + guest_record_offset(i));
+        if (guest_record_valid(r))
+            printf("[DEV]   slot %d: valid=1 seq=%lu len=%lu path=%s\n", i,
+                   (unsigned long)r->seq, (unsigned long)r->image_len, r->path);
+        else
+            printf("[DEV]   slot %d: valid=0\n", i);
+    }
+}
+
 // Executes the line in s_cmd_buf. Runs on an app stack (see
 // dev_commands_process): the file commands below reach FatFs and miniz,
 // whose frames do not fit the 4 KB main stack.
@@ -571,6 +597,8 @@ static void dev_command_run(void *arg) {
             printf("[DEV] AlarmPool: free=%d lost=%d\n", free_slots, lost_slots);
         else
             printf("[DEV] AlarmPool: unavailable (pico_time not patched)\n");
+    } else if (strcmp(s_cmd_buf, "guest") == 0) {
+        dev_guest();
     } else if (strcmp(s_cmd_buf, "netstat") == 0) {
         // tests/e2e/test_hw_tcp_resend.py: whether closed sockets give back
         // what they held, and how often TCP has resent.
@@ -1090,6 +1118,7 @@ static void dev_command_run(void *arg) {
         printf("[DEV]   stack          - Main, app and OS-command stack peak use\n");
         printf("[DEV]   splash         - The boot splash's state, frame rate and timings\n");
         printf("[DEV]   alarmpool      - Default alarm pool: free and lost slots (lost re-read 3x)\n");
+        printf("[DEV]   guest          - Flash protection at boot, guest slots, last guest failure\n");
         printf("[DEV]   kbdstat [reset|fault|log|hw] - Keyboard bus engine counters\n");
         printf("[DEV]   xipstat [reset|off|prio core0|prio none|mp3idle on|mp3idle off] - XIP cache, bus contention and MP3 decode timing\n");
         printf("[DEV]   lognoise [<ms>|off] - Log from Core 1 and a Core 0 interrupt every <ms>; console gate counts\n");

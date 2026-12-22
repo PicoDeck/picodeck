@@ -45,7 +45,7 @@ An app with no `app.json` still runs: the launcher lists it under its folder nam
 | `screenshots` | array of strings | none | no | yes | Up to 4 paths in your repo, `.png`, `.jpg`, `.gif` or `.webp` |
 | `keywords` | array of strings | none | no | yes | Up to 8, 24 characters each |
 
-Nothing reads any other field. Some first-party apps carry `repo` and `type`, which have no effect: the launcher decides Lua or native by which file exists (`main.elf` wins), and the store takes the repository from GitHub.
+Nothing reads any other field. Some first-party apps carry `repo` and `type`, which have no effect: the launcher decides Lua, native or [UF2](UF2-Guests.md) by which file exists (`main.elf` wins, then `main.lua`), and the store takes the repository from GitHub.
 
 The [store's guide](https://store.picodeck.net/publish) has the same store fields and every rejection reason.
 

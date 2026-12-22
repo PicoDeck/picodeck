@@ -9,6 +9,8 @@
 #include "sim_hooks.h"
 #include "lua_runner.h"
 #include "native_loader.h"
+#include "uf2_runner.h"
+#include "guest_boot.h"
 #include "ota_update.h"
 #include "perf.h"
 #include "app_stack.h"
@@ -31,6 +33,7 @@
 #include "os_overlay.h"
 #include "screenshot.h"
 #include "system_menu.h"
+#include "text_wrap.h"
 #include "ui.h"
 #include "umm_malloc.h"
 #ifndef PICODECK_SIMULATOR
@@ -77,6 +80,13 @@
 static app_entry_t *s_apps = NULL;
 static int s_app_count = 0;
 
+// A line for the serial console and the simulator's test log.
+#define LAUNCHER_LOG(fmt, ...)                                                 \
+  do {                                                                         \
+    printf("[LAUNCHER] " fmt "\n", __VA_ARGS__);                               \
+    sim_log_os("[LAUNCHER] " fmt, __VA_ARGS__);                                \
+  } while (0)
+
 // app.json is read by app_manifest.c (bounded, escape-aware, host-tested).
 
 // The files of an app directory that the launcher looks for, found by one
@@ -85,11 +95,11 @@ static int s_app_count = 0;
 // app cost five of them (main.lua, main.elf, app.json, then icon.png and
 // icon.bmp, mostly absent): ~1.1 s to scan 40 apps. Now it is the listing,
 // app.json and the icon it has. Names compare as FatFS does, ignoring case.
-enum { AF_LUA = 1, AF_ELF = 2, AF_JSON = 4, AF_PNG = 8, AF_BMP = 16 };
+enum { AF_LUA = 1, AF_ELF = 2, AF_JSON = 4, AF_PNG = 8, AF_BMP = 16, AF_UF2 = 32 };
 
 static void on_app_file(const sdcard_entry_t *entry, void *user) {
   static const char *const k_names[] = {"main.lua", "main.elf", "app.json",
-                                        "icon.png", "icon.bmp"};
+                                        "icon.png", "icon.bmp", "main.uf2"};
   if (entry->is_dir)
     return;
   for (unsigned i = 0; i < sizeof(k_names) / sizeof(k_names[0]); i++)
@@ -98,9 +108,9 @@ static void on_app_file(const sdcard_entry_t *entry, void *user) {
 }
 
 // Fills *app from <base>/<dir> (base is "/apps", or a hidden root): false
-// when the directory holds neither main.lua nor main.elf. The one place an
-// app_entry_t is built, for the scan and for the dev `launch` of a hidden
-// app. The icon is the scan's business (with_icon); a hidden app never
+// when the directory holds none of main.lua, main.elf and main.uf2. The one
+// place an app directory's app_entry_t is built, for the scan and for the dev
+// `launch` of a hidden app. The icon is the scan's business (with_icon); a hidden app never
 // loads one. `quiet` is for a lookup that tries many directories: no warning
 // for the ones that are not apps.
 static bool app_entry_load(const char *base, const char *dir, app_entry_t *app,
@@ -113,7 +123,7 @@ static bool app_entry_load(const char *base, const char *dir, app_entry_t *app,
   bool has_lua = (files & AF_LUA) != 0;
   bool has_elf = (files & AF_ELF) != 0;
 
-  if (!has_lua && !has_elf)
+  if (!has_lua && !has_elf && !(files & AF_UF2))
     return false;
 
   // Native wins when both exist (rare, but log it)
@@ -122,7 +132,7 @@ static bool app_entry_load(const char *base, const char *dir, app_entry_t *app,
            dir);
 
   snprintf(app->path, sizeof(app->path), "%s/%s", base, dir);
-  app->type                = has_elf ? APP_TYPE_NATIVE : APP_TYPE_LUA;
+  app->type = has_elf ? APP_TYPE_NATIVE : has_lua ? APP_TYPE_LUA : APP_TYPE_UF2;
 
   // Try to load app.json for display name / description / id / requirements
   snprintf(path, sizeof(path), "%s/%s/app.json", base, dir);
@@ -135,6 +145,14 @@ static bool app_entry_load(const char *base, const char *dir, app_entry_t *app,
     if (!quiet)
       printf("[LAUNCHER] WARNING: failed to read '%s', using dir name\n", path);
     app_manifest_defaults(dir, app);
+  }
+
+  // A guest sets its own clock and brings its own network, if any.
+  if (app->type == APP_TYPE_UF2) {
+    app->system_clock_khz = 0;
+    app->has_http = false;
+    if (!app->category[0])
+      snprintf(app->category, sizeof(app->category), "tools");
   }
 
   // Try to load app icon (PNG first, then BMP)
@@ -164,6 +182,38 @@ static void on_app_dir(const sdcard_entry_t *entry, void *user) {
 
   if (app_entry_load("/apps", entry->name, &s_apps[s_app_count], true, false))
     s_app_count++;
+}
+
+// Is id taken by one of the first n entries?
+static bool id_listed(const char *id, int n) {
+  for (int i = 0; i < n; i++)
+    if (strcmp(s_apps[i].id, id) == 0)
+      return true;
+  return false;
+}
+
+// One file of UF2_DIR. From the listing alone: reading into every file (for
+// the program's own name, say) would cost a boot hundreds of SD reads each.
+static void on_uf2_file(const sdcard_entry_t *entry, void *user) {
+  (void)user;
+  size_t len = strlen(entry->name);
+  if (entry->is_dir || entry->name[0] == '.' || len <= 4 ||
+      strcasecmp(entry->name + len - 4, ".uf2") != 0)
+    return;
+  if (s_app_count >= MAX_APPS) {
+    LAUNCHER_LOG("WARNING: app cap (%d) reached, ignoring '%s'", MAX_APPS, entry->name);
+    return;
+  }
+  app_entry_t *app = &s_apps[s_app_count];
+  if (!app_manifest_uf2_entry(entry->name, app)) {
+    LAUNCHER_LOG("WARNING: file name too long, ignoring '%s'", entry->name);
+    return;
+  }
+  // Two names can sanitise alike ("a b" and "a_b").
+  size_t base = strlen(app->id);
+  for (int n = 2; id_listed(app->id, s_app_count); n++)
+    snprintf(app->id + base, sizeof(app->id) - base, "-%d", n);
+  s_app_count++;
 }
 
 static int compare_app_name(const void *a, const void *b) {
@@ -228,6 +278,7 @@ static void scan_apps(void) {
   printf("[LAUNCHER] Scanning /apps directory...\n");
   fflush(stdout);
   sdcard_list_dir("/apps", on_app_dir, NULL);
+  sdcard_list_dir(UF2_DIR, on_uf2_file, NULL);
   if (s_app_count > 1)
     qsort(s_apps, s_app_count, sizeof(app_entry_t), compare_app_name);
   warn_shared_ids();
@@ -335,6 +386,7 @@ void launcher_refresh_apps(void) {
 #define C_TEXT COLOR_WHITE
 #define C_TEXT_DIM COLOR_GRAY
 #define C_BORDER RGB565(60, 60, 100)
+#define C_UF2_TAG RGB565(255, 180, 80)
 
 // ── Tab bar (horizontal category tabs) ──────────────────────────────────────
 
@@ -490,6 +542,20 @@ static int list_app_idx(int list_idx) {
   return 0;
 }
 
+// A guest's row: a "UF2" tag left of the version, and the name cut before it (a
+// loose file's name is as long as its author liked).
+static void draw_uf2_name(int x, int y, const app_entry_t *app, uint16_t bg) {
+  int tag_w = display_text_width("UF2") + 6;
+  int tag_x = FB_WIDTH - 8 - tag_w -
+              (app->version[0] ? display_text_width(app->version) + 6 : 0);
+  char name[56];
+  snprintf(name, sizeof(name), "%.*s", (tag_x - 4 - x) / display_text_width("M"),
+           app->name);
+  display_draw_text(x, y, name, C_TEXT, bg);
+  display_draw_rect(tag_x, y - 2, tag_w, 12, C_UF2_TAG);
+  display_draw_text(tag_x + 3, y, "UF2", C_UF2_TAG, bg);
+}
+
 static void draw_app_list(void) {
   display_clear(C_BG);
   ui_draw_header("PicoDeck");
@@ -520,7 +586,10 @@ static void draw_app_list(void) {
     draw_app_icon(LIST_X, y + ICON_DY, ICON_SIZE, &s_apps[app_idx]);
 
     // App name
-    display_draw_text(text_x, y + NAME_DY, s_apps[app_idx].name, C_TEXT, bg);
+    if (s_apps[app_idx].type == APP_TYPE_UF2)
+      draw_uf2_name(text_x, y + NAME_DY, &s_apps[app_idx], bg);
+    else
+      display_draw_text(text_x, y + NAME_DY, s_apps[app_idx].name, C_TEXT, bg);
 
     // Version (right-aligned)
     if (s_apps[app_idx].version[0]) {
@@ -574,6 +643,7 @@ static void draw_current_view(void) {
 static const AppRunner *s_runners[] = {
     &g_lua_runner,
     &g_native_runner,
+    &g_uf2_runner,
     NULL,
 };
 
@@ -786,11 +856,63 @@ void launcher_apply_clock(uint32_t khz) {
 static volatile const char *s_running_app_name = NULL;
 static volatile uint32_t s_app_launch_time_ms = 0;
 
-// Refuse a launch: error.log entry, test-channel outcome, and a screen with
-// the reason held for 3 s (skipped in --test-mode).
-static void launcher_refuse(const app_entry_t *app, const char *title,
-                            const char *reason, const char *detail,
-                            const char *heap, const char *hint) {
+// Hold a refusal on screen for 3 s (not in --test-mode); keep serving dev
+// commands meanwhile (still launcher context, no app running) so a screenshot
+// can capture it. A dev `exit` or `launch` ends the hold early; the launcher
+// loop then clears the exit and runs any pending launch.
+static void refusal_hold(void) {
+  for (int i = 0; i < 30 && !sim_test_mode(); i++) {
+    watchdog_update();
+    dev_commands_poll();
+    dev_commands_process();
+    if (dev_commands_wants_exit())
+      break;
+    sleep_ms(100);
+  }
+  // Back to the launcher, as at an app's exit (run_app_entry): a held Enter's
+  // repeats are press edges, and each would launch the app again.
+  kbd_hide_held();
+}
+
+// Text wrapped to the screen's width from (8, y); returns the y below it.
+static int draw_wrapped(int y, const char *text, uint16_t color) {
+  int len = (int)strlen(text);
+  for (int pos = 0; pos >= 0; y += 12) {
+    int next = text_wrap_next_row(text, len, pos, 50);
+    char row[52];
+    snprintf(row, sizeof(row), "%.*s", (next < 0 ? len : next) - pos, text + pos);
+    display_draw_text(8, y, row, color, COLOR_BLACK);
+    pos = next;
+  }
+  return y;
+}
+
+// The last boot was to start (or install) a guest and could not: log why and
+// show it, once.
+static void show_guest_error(void) {
+  guest_err_t err = guest_boot_take_error();
+  if (err == GUEST_ERR_NONE)
+    return;
+  uint32_t code;
+  guest_boot_last_error(&code);
+  const char *text = guest_err_text(err);
+  char detail[40];
+  snprintf(detail, sizeof(detail), "Error %d, detail 0x%08lx", (int)err,
+           (unsigned long)code);
+  crashlog_write("GUEST FAILED", "UF2", text, detail);
+
+  display_set_font(0);
+  display_clear(COLOR_BLACK);
+  display_draw_text(8, 8, "Cannot run UF2 program:", COLOR_RED, COLOR_BLACK);
+  int y = draw_wrapped(36, text, COLOR_WHITE);
+  display_draw_text(8, y + 4, detail, COLOR_GRAY, COLOR_BLACK);
+  display_flush();
+  refusal_hold();
+}
+
+void launcher_refuse(const app_entry_t *app, const char *title,
+                     const char *reason, const char *detail,
+                     const char *heap, const char *hint) {
   // The app never started: a dev `exit` during the hold must not name it.
   s_running_app_name = NULL;
   s_app_launch_time_ms = 0;
@@ -807,26 +929,12 @@ static void launcher_refuse(const app_entry_t *app, const char *title,
   display_clear(COLOR_BLACK);
   display_draw_text(8, 8, title, COLOR_RED, COLOR_BLACK);
   display_draw_text(8, 20, app->name, COLOR_WHITE, COLOR_BLACK);
-  display_draw_text(8, 36, reason, COLOR_WHITE, COLOR_BLACK);
-  display_draw_text(8, 48, detail, COLOR_WHITE, COLOR_BLACK);
-  display_draw_text(8, 64, heap, COLOR_GRAY, COLOR_BLACK);
-  display_draw_text(8, 88, hint, COLOR_GRAY, COLOR_BLACK);
+  int y = draw_wrapped(36, reason, COLOR_WHITE);
+  y = draw_wrapped(y, detail, COLOR_WHITE);
+  display_draw_text(8, y + 4, heap, COLOR_GRAY, COLOR_BLACK);
+  display_draw_text(8, y + 28, hint, COLOR_GRAY, COLOR_BLACK);
   display_flush();
-  // Hold the reason on screen; keep serving dev commands meanwhile (still
-  // launcher context, no app running) so a screenshot can capture it.
-  // A dev `exit` or `launch` ends the hold early; the launcher loop then
-  // clears the exit and runs any pending launch.
-  for (int i = 0; i < 30 && !sim_test_mode(); i++) {
-    watchdog_update();
-    dev_commands_poll();
-    dev_commands_process();
-    if (dev_commands_wants_exit())
-      break;
-    sleep_ms(100);
-  }
-  // Back to the launcher, as at an app's exit (run_app_entry): a held Enter's
-  // repeats are press edges, and each would launch the app again.
-  kbd_hide_held();
+  refusal_hold();
 }
 
 // Runs *app (a listed entry, or a hidden one launched from the dev console;
@@ -850,7 +958,8 @@ static bool run_app_entry(app_entry_t *app, int idx) {
   // so we have maximum memory for the next app.
   mp3_player_deinit();
 
-  const char *type_str = app->type == APP_TYPE_NATIVE ? "native" : "lua";
+  const char *type_str = app->type == APP_TYPE_NATIVE ? "native"
+                         : app->type == APP_TYPE_UF2  ? "uf2" : "lua";
   char heap[96];
   crashlog_describe_heap(heap, sizeof(heap));
   if (idx >= 0)
@@ -951,7 +1060,9 @@ static bool run_app_entry(app_entry_t *app, int idx) {
   // Dirty-exit marker: if this file still exists at the next boot, the app
   // never returned to the launcher (hang → watchdog, hardfault, panic, or
   // power loss) and the boot code reports it with the app's name.
-  crashlog_mark_running(app->id, app->name, type_str);
+  // Not for a guest, which never returns to the launcher.
+  if (app->type != APP_TYPE_UF2)
+    crashlog_mark_running(app->id, app->name, type_str);
 
   bool ok = false;
   for (int i = 0; s_runners[i]; i++) {
@@ -1036,13 +1147,6 @@ static bool run_app_entry(app_entry_t *app, int idx) {
 _Static_assert(SESSION_FAST_MAX == 8 && SESSION_FAST_MS == 2000u,
                "session_stop_looping's notice names these numbers");
 
-// A session line, to the serial console and the simulator's test log.
-#define SESSION_LOG(fmt, ...)                                                  \
-  do {                                                                         \
-    printf("[LAUNCHER] " fmt "\n", __VA_ARGS__);                               \
-    sim_log_os("[LAUNCHER] " fmt, __VA_ARGS__);                                \
-  } while (0)
-
 // The listed index of the app in `path`, or -1 (for the start log only).
 static int listed_index(const char *path) {
   for (int i = 0; i < s_app_count; i++)
@@ -1053,7 +1157,7 @@ static int listed_index(const char *path) {
 
 // Reads the hop's app into SESSION_SLOT from its folder (`path` split at its
 // last '/', in place, so no copy on this stack). NULL when it is no longer an
-// app (removed meanwhile).
+// app (removed meanwhile); a UF2 is not one here, as sys.open starts none.
 static app_entry_t *session_load(open_hop_t *hop) {
   if (hop->kind == OPEN_HOP_SCRIPT) {
     // The file itself: it must still be there (and a file), then its entry.
@@ -1076,7 +1180,7 @@ static app_entry_t *session_load(open_hop_t *hop) {
     ok = app_entry_load(hop->path, slash + 1, app, false, true);
     *slash = '/';
   }
-  return ok ? app : NULL;
+  return ok && app->type != APP_TYPE_UF2 ? app : NULL;
 }
 
 // Ends the session at once: no pending open, no returns, and no file left for
@@ -1128,7 +1232,7 @@ static bool run_session(app_entry_t *first, int idx, const char *file) {
     kbd_poll();
     if (kbd_consume_menu_press()) {
       session_end();
-      SESSION_LOG("Session ended: %s", "menu key");
+      LAUNCHER_LOG("Session ended: %s", "menu key");
       break;
     }
     bool returning;
@@ -1137,7 +1241,7 @@ static bool run_session(app_entry_t *first, int idx, const char *file) {
         fast = 0;
       } else if (++fast >= SESSION_FAST_MAX) {
         session_end();
-        SESSION_LOG("Session ended: %s", "apps kept opening each other");
+        LAUNCHER_LOG("Session ended: %s", "apps kept opening each other");
         // The app that asked last is SESSION_SLOT's: only the first request
         // comes from `first`.
         session_stop_looping(&s_apps[SESSION_SLOT]);
@@ -1173,17 +1277,17 @@ static bool run_session(app_entry_t *first, int idx, const char *file) {
     if (!app || refused) {
       // Opened: back to the app that asked. Returned to: the next one down.
       if (returning)
-        SESSION_LOG("Return to %s skipped: %s", cur->path, refused ? refused : "not found");
+        LAUNCHER_LOG("Return to %s skipped: %s", cur->path, refused ? refused : "not found");
       else
-        SESSION_LOG("Open of %s skipped: %s", cur->path, refused ? refused : "not found");
+        LAUNCHER_LOG("Open of %s skipped: %s", cur->path, refused ? refused : "not found");
       continue;
     }
     if (returning)
-      SESSION_LOG("Returning to %s", cur->path);
+      LAUNCHER_LOG("Returning to %s", cur->path);
     else if (cur->file[0])
-      SESSION_LOG("Opening %s with %s", cur->path, cur->file);
+      LAUNCHER_LOG("Opening %s with %s", cur->path, cur->file);
     else
-      SESSION_LOG("Opening %s", cur->path);
+      LAUNCHER_LOG("Opening %s", cur->path);
     // The hop's own write bit: a return gets back exactly what it had.
     app_identity_set_next_launch(cur->file, cur->file_rw, returning);
     run_app_entry(app, app->is_script ? -1 : listed_index(app->path));
@@ -1351,6 +1455,7 @@ void launcher_run(void) {
   (void)0;
 #endif
 
+  show_guest_error();
   draw_current_view();
 
   while (true) {
@@ -1657,6 +1762,8 @@ static bool launch_by_name(const char *name, const char *file) {
 
   // Fall back to directory name match (e.g. "doom" matches "/apps/doom")
   for (int i = 0; i < s_app_count; i++) {
+    if (s_apps[i].main_file[0])
+      continue;  // a loose UF2: the directory is every one's
     const char *slash = strrchr(s_apps[i].path, '/');
     const char *dirname = slash ? slash + 1 : s_apps[i].path;
     if (strcasecmp(dirname, name) == 0) {
@@ -1695,8 +1802,10 @@ int launcher_handlers(ft_handler_t *out, int max) {
     return 0;
   for (int i = 0; s_apps && i < s_app_count && n < max; i++) {
     const app_entry_t *a = &s_apps[i];
-    // An app the launcher would refuse to start opens nothing.
-    if (!a->opens[0] || !app_manifest_id_valid(a->id) || app_manifest_id_reserved(a->id))
+    // An app the launcher would refuse to start opens nothing, nor does a
+    // guest, which cannot be handed a file.
+    if (!a->opens[0] || a->type == APP_TYPE_UF2 ||
+        !app_manifest_id_valid(a->id) || app_manifest_id_reserved(a->id))
       continue;
     out[n].id = a->id;
     out[n].name = a->name;

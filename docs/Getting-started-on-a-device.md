@@ -79,6 +79,8 @@ The launcher reads the card again when the mode ends, so a new app is listed str
 
 **The App Store** installs anything [published to it](Publishing-Apps.md): open App Store from the launcher (it needs WiFi). Installed apps go to `/apps/<dirname>/`.
 
+Other PicoCalc firmware, as `.uf2` files, can go on the card too: see [Running UF2 Programs](UF2-Guests.md).
+
 For repeated copies while developing, the [dev commands](Simulator-and-Testing.md#dev-commands) over USB serial can upload a whole app with no need for USB Disk Mode.
 
 ## 6. Keep it up to date
@@ -93,7 +95,7 @@ To flash by hand again without reaching for BOOTSEL, turn on **Settings > Develo
 |---|---|
 | A black screen, though the computer sees the board | The PicoCalc is switched off and USB is powering only the Pico. Switch it on and reboot. |
 | `SD card not found!` | No card, or it is not FAT32. Press Enter to retry once it is in. |
-| `No apps in this category.` | Nothing usable in that tab. On every tab: the card is blank, or the apps are not at `/apps/<dir>/`. A folder needs a `main.lua` or `main.elf` to be listed. |
+| `No apps in this category.` | Nothing usable in that tab. On every tab: the card is blank, or the apps are not at `/apps/<dir>/`. A folder needs a `main.lua`, `main.elf` or [`main.uf2`](UF2-Guests.md) to be listed. |
 | A new app is not listed | The launcher reads `/apps` at boot, when an app exits, and after USB Disk Mode. Reboot from the system menu. |
 | `panels library not found` (Panels Demo), or `loadlib` returns `nil, "cannot open /system/lib/..."` | The firmware could not write `/system/lib` at boot (a full or failing card): `/system/error.log` has a `SYSTEM FILES` entry saying why, and the next boot tries again. Firmware before v0.7.0 never writes it: copy `system/lib` from the release's source zip. |
 | `Cannot launch app: invalid app id in app.json` | See the [id rules](App-Json-Reference.md#id). |

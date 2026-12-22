@@ -1,4 +1,5 @@
 #include "ui.h"
+#include "text_wrap.h"
 #include "../dev_commands.h"
 #include "../drivers/display.h"
 #include "../drivers/keyboard.h"
@@ -329,38 +330,7 @@ void ui_draw_splash(const char *status, const char *subtext) {
 #define DLG_BORDER  RGB565(80, 100, 150)
 #define DLG_FIELD   RGB565(10, 14, 30)
 #define DLG_DIM     RGB565(100, 100, 100)
-#define DLG_W       280
 #define DLG_X       ((FB_WIDTH  - DLG_W) / 2)
-
-// One line of a dialog message `cols` wide: *len characters of msg, broken at
-// a newline, or at a word boundary when it does not fit. Returns where the next
-// line starts.
-static const char *dlg_next_line(const char *msg, int cols, int *len) {
-  int avail = 0;
-  while (avail <= cols && msg[avail] && msg[avail] != '\n') avail++;
-  int take = avail;
-  if (avail > cols) {
-    take = cols;
-    for (int k = take - 1; k > 0; k--) {
-      if (msg[k] == ' ' || msg[k] == '/') { take = k; break; }
-    }
-  }
-  *len = take;
-  msg += take;
-  if (*msg == ' ' || *msg == '\n') msg++; // not shown on the next line
-  return msg;
-}
-
-// The lines a message takes, at most max_lines.
-static int dlg_count_lines(const char *msg, int cols, int max_lines) {
-  int lines = 0;
-  while (*msg && lines < max_lines) {
-    int len;
-    msg = dlg_next_line(msg, cols, &len);
-    lines++;
-  }
-  return lines;
-}
 
 // Draw a wrapped message into a dialog box at (x, y), max_lines at most.
 static void dlg_draw_message(int x, int y, int cols, const char *msg, uint16_t bg,
@@ -490,7 +460,6 @@ static bool ui_text_input_run(const char *prompt, const char *default_val,
 }
 
 #define UI_CONFIRM_GRACE_MS 400u
-#define DLG_MAX_LINES 20  // 44 + 20 * 12 + 18 = 302: the tallest box on the panel
 
 // ── ui_confirm ────────────────────────────────────────────────────────────────
 
@@ -504,9 +473,8 @@ static bool ui_confirm_run(const char *message) {
   kbd_discard_pending();
   kbd_consume_menu_press();  // a stale press was not made at this dialog
   // The box grows with the message, up to a screenful of lines.
-  const int COLS = (DLG_W - 20) / 6;
   const char *text = message ? message : "Are you sure?";
-  int lines = dlg_count_lines(text, COLS, DLG_MAX_LINES);
+  int lines = dlg_count_lines(text, DLG_COLS, DLG_MAX_LINES);
   if (lines < 1) lines = 1;
 
   const int DH = 44 + lines * 12 + 18; // border + text lines + hint
@@ -516,7 +484,7 @@ static bool ui_confirm_run(const char *message) {
   display_fill_rect(DLG_X, DY, DLG_W, DH, DLG_BG);
   display_draw_rect(DLG_X, DY, DLG_W, DH, DLG_BORDER);
 
-  dlg_draw_message(DLG_X + 10, DY + 14, COLS, text, DLG_BG, DLG_MAX_LINES);
+  dlg_draw_message(DLG_X + 10, DY + 14, DLG_COLS, text, DLG_BG, DLG_MAX_LINES);
 
   const char *hint = pad_sources_connected() ? "A/Enter=Yes  B/Esc=No"
                                              : "Enter=Yes  Esc=No";

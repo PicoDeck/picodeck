@@ -3,14 +3,14 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-#define OTA_MAGIC       0x4F544100u  // "OTA\0"
-#define OTA_SCRATCH_IDX 1            // Use scratch[1] — scratch[0] is boot-loop counter
+#include "boot_scratch.h"  // OTA_MAGIC, OTA_SCRATCH_IDX
+
 #define OTA_BIN_PATH  "/system/update.bin"
 #define OTA_HASH_PATH "/system/update.sha256"
 #define OTA_SIG_PATH  "/system/update.sig"
 
 // Check if an OTA update is pending (call very early in main).
-// Reads watchdog scratch[0] for OTA_MAGIC.
+// Reads watchdog scratch[OTA_SCRATCH_IDX] for OTA_MAGIC.
 bool ota_check_pending(void);
 
 // Apply the pending update. Must be called BEFORE Core 1 launch.
@@ -36,3 +36,7 @@ bool ota_prepare_update(const char *bin_path, const char **out_err);
 // Called from Lua bridge. Does not return on success.
 // Returns false with error message in out_err on failure.
 bool ota_trigger_update(const char *bin_path, const char **out_err);
+
+// The 4 KB (one flash sector) SRAM buffer that updates are programmed from,
+// word aligned, lent to the guest installer: neither returns once it writes.
+uint8_t *ota_staging_sector(void);

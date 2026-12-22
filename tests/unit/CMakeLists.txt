@@ -60,6 +60,7 @@ set(SRC ${PICODECK_ROOT}/src)
 picodeck_unit_test(test_font SOURCES ${SRC}/fonts/font.c ${SRC}/fonts/font_6x8.c
                    ${SRC}/fonts/font_8x12.c INCLUDES ${SRC}/fonts)
 picodeck_unit_test(test_elf_plan SOURCES ${SRC}/os/elf_plan.c)
+picodeck_unit_test(test_uf2_plan SOURCES ${SRC}/os/uf2_plan.c)
 picodeck_unit_test(test_fs_path SOURCES ${SRC}/os/fs_path.c)
 picodeck_unit_test(test_open_session SOURCES ${SRC}/os/open_session.c ${SRC}/os/fs_path.c
                    ${SRC}/os/mv_path.c ${CMAKE_CURRENT_SOURCE_DIR}/fakes/umm_fake.c
@@ -143,6 +144,9 @@ picodeck_unit_test(test_qmi_psram_clkdiv INCLUDES ${SRC}/drivers)
 picodeck_unit_test(test_ssh_blob SOURCES ${SRC}/os/ssh_blob.c)
 picodeck_unit_test(test_zip_name SOURCES ${SRC}/os/zip_name.c)
 picodeck_unit_test(test_text_wrap SOURCES ${SRC}/os/text_wrap.c)
+picodeck_unit_test(test_flash_status INCLUDES ${SRC}/drivers)
+# The question before a UF2 program runs, through the dialog's own wrap.
+picodeck_unit_test(test_uf2_question SOURCES ${SRC}/os/uf2_question.c ${SRC}/os/text_wrap.c)
 # The OS FPS counter's counting rules (Show FPS; os_overlay.c draws it).
 picodeck_unit_test(test_fps_counter SOURCES ${SRC}/os/fps_counter.c)
 picodeck_unit_test(test_module_path SOURCES ${SRC}/os/module_path.c ${SRC}/os/fs_path.c)
@@ -316,6 +320,22 @@ set_source_files_properties(
                 ${PICODECK_ROOT}/third_party/miniz/miniz_tdef.c
                 ${PICODECK_ROOT}/third_party/miniz/miniz_zip.c
                 PROPERTIES COMPILE_OPTIONS "-Wno-error;-w")
+# Guest requests and failures in the watchdog scratch registers.
+picodeck_unit_test(test_guest_token SOURCES ${SRC}/os/guest_token.c)
+# Guest slot records; the CRC-32 is miniz's.
+picodeck_unit_test(test_guest_slot SOURCES ${SRC}/os/guest_slot.c
+                ${PICODECK_ROOT}/third_party/miniz/miniz.c
+                ${PICODECK_ROOT}/third_party/miniz/miniz_tinfl.c
+                ${PICODECK_ROOT}/third_party/miniz/miniz_tdef.c
+                INCLUDES ${PICODECK_ROOT}/third_party/miniz
+                ${CMAKE_BINARY_DIR}/generated/miniz)
+# The order of an install's flash writes, over a fake flash with power cuts.
+picodeck_unit_test(test_guest_write SOURCES ${SRC}/os/guest_write.c ${SRC}/os/guest_slot.c
+                ${PICODECK_ROOT}/third_party/miniz/miniz.c
+                ${PICODECK_ROOT}/third_party/miniz/miniz_tinfl.c
+                ${PICODECK_ROOT}/third_party/miniz/miniz_tdef.c
+                INCLUDES ${PICODECK_ROOT}/third_party/miniz
+                ${CMAKE_BINARY_DIR}/generated/miniz)
 # The firmware sample mixer (sound.c): sample/player lifetimes and slots.
 picodeck_unit_test(test_sound SOURCES ${SRC}/drivers/sound.c ${SRC}/drivers/wav.c
                 ${SD_FAKE} INCLUDES ${SD_INCLUDES})

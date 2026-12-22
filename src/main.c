@@ -69,7 +69,9 @@ void runtime_init_per_core_install_stack_guard(void *stack_bottom) {
 // native app or the Lua VM. NULL when no app runtime is on the PSP. Used to
 // bound PSP overflow checks and to name the stack in the crash record.
 #include "os/app_stack.h"
+#include "os/boot_scratch.h"
 #include "os/gfx3d.h"  // gfx3d_par_post: core 1 draws half a scene
+#include "os/guest_boot.h"
 #include "os/splash.h"
 #include "tusb.h"
 
@@ -106,17 +108,16 @@ static uint32_t native_addr_to_elf_vaddr(uint32_t addr) {
 // into a /system/crashlog.txt entry. The SDK's watchdog_reboot(0, 0, 0) zeroes
 // scratch[4] (with a non-zero pc it also writes scratch[5-7] and the bootrom
 // reads them as a vectored-boot request), so everything that must survive
-// lives in scratch[0-3]:
+// lives in scratch[0-3] (who else uses them, and when: os/boot_scratch.h):
 //   scratch[0] = CRASH_TAG (bits 31-16) | flags (bits 15-8) | SFSR (bits 7-0)
-//   scratch[1] = stacked PC (outside a crash record: the one-shot OTA intent
-//                token, OTA_MAGIC — main() zeroes it on the crash path)
+//   scratch[1] = stacked PC (outside a crash record: a one-shot token,
+//                OTA_MAGIC or a guest's, GUEST_*_MAGIC, which also uses
+//                scratch[2-3] — main() zeroes it on the crash path)
 //   scratch[2] = stacked LR
 //   scratch[3] = CFSR (all 32 bits)
 // scratch[5-7] hold supplementary data that watchdog_reboot(0, 0, 0) leaves
 // alone: [5] pre-fault SP, [6] fault address or diagnostic pack (see
 // hardfault_c), [7] app uptime in seconds.
-#define CRASH_TAG           0xFA170000u
-#define CRASH_TAG_MASK      0xFFFF0000u
 #define CRASH_F_BOOTING     (1u << 15) // fault hit before boot completed
 #define CRASH_BOOT_ATTEMPT_SHIFT 13    // bits 14-13: that boot's attempt no.
 #define CRASH_BOOT_ATTEMPT_MASK  (3u << CRASH_BOOT_ATTEMPT_SHIFT)
@@ -128,8 +129,6 @@ static uint32_t native_addr_to_elf_vaddr(uint32_t addr) {
 
 // Boot-loop detection (main): while booting, scratch[0] holds
 // BOOT_MAGIC | attempt; it is zeroed once the launcher is about to run.
-#define BOOT_MAGIC_MASK  0xFFFFFF00u
-#define BOOT_MAGIC       0xB0070000u
 #define BOOT_MAX_RETRIES 3
 
 static void __attribute__((used)) hardfault_c(uint32_t *frame, uint32_t exc_return) {
@@ -2272,6 +2271,10 @@ static void psram_fast_boot(bool failed_before) {
 #endif
 
 int main(void) {
+  // First, on a chip fresh out of reset: undoes the flash protection a guest
+  // leaves on, and starts a guest if the last boot asked for one.
+  guest_boot_check();
+
   // Paint the free part of the 4 KB main stack so the `stack` dev command
   // can report its high-water mark (the launcher and IRQs stay on the MSP).
   app_stack_paint_msp();
@@ -2282,13 +2285,15 @@ int main(void) {
   //                              CRASH_F_BOOTING marks a fault during boot
   //   BOOT_MAGIC  (0xB00700xx) = boot attempt counter (low byte = count)
   //   anything else            = fresh boot (power-on or clean reset)
+  // (A guest's token is already gone: guest_boot_check() cleared scratch[0-3].)
   // A boot that hangs (watchdog) or faults counts as a failed attempt. The
   // counter only goes back to 0 when a boot reaches the launcher; power-on
   // clears the scratch registers.
   uint32_t scratch0 = watchdog_hw->scratch[0];
   bool wdt_reset = watchdog_caused_reboot();
   // A hang the running watchdog reset (watchdog_enable's mark still in
-  // scratch[4]; watchdog_reboot clears it): disarms the fast PSRAM.
+  // scratch[4]; watchdog_reboot clears it): disarms the fast PSRAM. So does a
+  // guest that died under its own SDK watchdog, which leaves the same mark.
   const bool hung_before = watchdog_enable_caused_reboot();
   (void)hung_before;
   int boot_attempt = 0;

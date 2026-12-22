@@ -275,6 +275,14 @@ static void copy_str(char *dst, size_t n, const char *src) {
     snprintf(dst, n, "%s", src ? src : "");
 }
 
+// A name is shown on one line, or in front of a question's text, which newlines
+// in it would push off the screen.
+static void clean_name(char *s) {
+    for (; *s; s++)
+        if ((unsigned char)*s < 0x20 || *s == 0x7f)
+            *s = ' ';
+}
+
 // The clocks launcher_apply_clock has been validated at (VREG step, PLL
 // solution, QMI/PIO PSRAM and LCD timing), plus 0 = the OS default.
 bool app_manifest_clock_valid(uint32_t khz) {
@@ -302,6 +310,7 @@ void app_manifest_parse(const char *json, size_t len, const char *dir_name,
         app->id[sizeof(app->id) - 2] = '.';
     if (!json || !json_get_string(json, end, "name", app->name, sizeof(app->name)))
         copy_str(app->name, sizeof(app->name), dir_name);
+    clean_name(app->name);
     if (!json || !json_get_string(json, end, "description", app->description,
                                   sizeof(app->description)))
         app->description[0] = '\0';
@@ -344,6 +353,7 @@ void app_manifest_defaults(const char *dir_name, app_entry_t *app) {
     app->requirements[0] = '\0';
     app->opens[0] = '\0';
     copy_str(app->name, sizeof(app->name), dir_name);
+    clean_name(app->name);
     app->description[0] = '\0';
     copy_str(app->version, sizeof(app->version), "?");
     app->category[0] = '\0';
@@ -352,6 +362,26 @@ void app_manifest_defaults(const char *dir_name, app_entry_t *app) {
     app->has_audio = false;
     app->system_clock_khz = 0;
     app->min_psram_kb = 0;
+}
+
+// prefix (ending in '.') then name[0..len), each byte outside [A-Za-z0-9._-]
+// (and a dot after a dot, or the first character's) replaced by '_', at most 72
+// characters of it, folded: always a valid id.
+static void prefixed_id(const char *prefix, const char *name, size_t len,
+                        char id[80]) {
+    size_t at = strlen(prefix);
+    memcpy(id, prefix, at);
+    size_t n = len < 72 ? len : 72;
+    for (size_t i = 0; i < n; i++) {
+        char c = name[i];
+        if (!id_char_ok(c) || (c == '.' && id[at + i - 1] == '.'))
+            c = '_';
+        id[at + i] = c;
+    }
+    if (n && id[at + n - 1] == '.')
+        id[at + n - 1] = '_';
+    id[at + n] = '\0';
+    fold_lower(id);
 }
 
 // The checks and the id of app_manifest_script_entry, with no entry: the
@@ -371,21 +401,7 @@ static bool script_parse(const char *script_path, char id[80], const char **file
         (dlen ? dlen : 1) >= sizeof(((app_entry_t *)0)->path) ||
         nlen >= sizeof(((app_entry_t *)0)->name))
         return false;
-    // "script." then the name, each byte outside [A-Za-z0-9._-] (and a dot
-    // after a dot, or the first character's) replaced by '_', at most 72
-    // characters of it.
-    memcpy(id, "script.", 7);
-    size_t n = nlen < 72 ? nlen : 72;
-    for (size_t i = 0; i < n; i++) {
-        char c = f[i];
-        if (!id_char_ok(c) || (c == '.' && id[7 + i - 1] == '.'))
-            c = '_';
-        id[7 + i] = c;
-    }
-    if (n && id[7 + n - 1] == '.')
-        id[7 + n - 1] = '_';
-    id[7 + n] = '\0';
-    fold_lower(id);
+    prefixed_id("script.", f, nlen, id);
     *file = f;
     *name_len = nlen;
     *dir_len = dlen;
@@ -415,6 +431,22 @@ bool app_manifest_script_entry(const char *script_path, app_entry_t *app) {
     app->is_script = true;
     app->type = APP_TYPE_LUA;
     copy_str(app->version, sizeof(app->version), "1.0");
+    return true;
+}
+
+bool app_manifest_uf2_entry(const char *file, app_entry_t *app) {
+    size_t len = file ? strlen(file) : 0;
+    if (!app || len <= 4 || file[0] == '.' || len >= sizeof(app->main_file) ||
+        strcasecmp(file + len - 4, ".uf2") != 0)
+        return false;
+    memset(app, 0, sizeof(*app));
+    prefixed_id("uf2.", file, len - 4, app->id);
+    memcpy(app->name, file, len - 4);
+    clean_name(app->name);
+    memcpy(app->main_file, file, len + 1);
+    copy_str(app->path, sizeof(app->path), UF2_DIR);
+    copy_str(app->category, sizeof(app->category), "tools");
+    app->type = APP_TYPE_UF2;
     return true;
 }
 
