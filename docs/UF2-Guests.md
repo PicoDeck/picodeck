@@ -6,7 +6,9 @@ PicoDeck can start other PicoCalc firmware from its launcher: the `.uf2` files y
 
 Several programs [have been tried](#programs-tried). Others may work.
 
-**A UF2 program is not a PicoDeck app.** It runs without PicoDeck: there is no sandbox and no system menu, and it can read, change and delete everything on the SD card. Run only programs you trust, and keep a copy of what matters on the card.
+**A UF2 program is not a PicoDeck app.** It runs without PicoDeck: there is no sandbox and no system menu, and it can read, change and delete everything on the SD card. That includes the WiFi password, which PicoDeck keeps on the card in `/system/config.json`. Run only programs you trust, and keep a copy of what matters on the card.
+
+PicoDeck write-protects its own part of the flash before it starts a program. That guards against accidents, not against a program that sets out to defeat it.
 
 ## Add a program
 
