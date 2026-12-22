@@ -145,6 +145,11 @@ def _tidy(request):
     t = getattr(request.config, "_picodeck_hw", None)
     if t is None:
         return
+    # A failed test can leave the guest running: it resets itself in 20 s.
+    if not t.wait_back(40.0):
+        print(f"PicoDeck is not back: /apps/.test/{NAME} and /data/{HEALTH_ID} "
+              "are still on the card")
+        return
     for path in (f"/apps/.test/{NAME}", f"/data/{HEALTH_ID}"):
         try:
             t.delete_file(path)
@@ -186,9 +191,17 @@ def error_log(target) -> bytes:
         return b""
 
 
+def read_some(ser) -> bytes:
+    """What has arrived, or one byte within the timeout: a longer read()
+    drops what it has collected when the device disconnects."""
+    return ser.read(ser.in_waiting or 1)
+
+
 def launch(target) -> float:
-    """The dev `launch`, over a connection of its own: the device may reboot
-    into the guest at any moment after its reply. Returns when it was sent."""
+    """The dev `launch`, over a connection of its own. Returns when it was
+    sent. An installed guest can take the port away before the reply is read,
+    so a disconnect counts as launched too: it proves nothing about what
+    started, and the caller has to see the guest or the question itself."""
     target.ensure_launcher()
     target._stop_monitor()
     ser = target.pm.open_serial(target.port, timeout=0.2)
@@ -198,13 +211,19 @@ def launch(target) -> float:
         ser.flush()
         seen = b""
         while time.monotonic() < sent + 10:
-            seen += ser.read(256)
+            try:
+                seen += read_some(ser)
+            except OSError:  # SerialException is one
+                return sent
             if b"Launching app from /apps/.test:" in seen:
                 return sent
             assert b"[DEV] Error:" not in seen, seen
         raise HwTargetError(f"no reply to launch: {seen!r}")
     finally:
-        ser.close()
+        try:
+            ser.close()
+        except OSError:
+            pass
 
 
 def dialog_open(png: bytes) -> bool:
@@ -254,12 +273,12 @@ def read_guest(target, timeout: float = 60.0) -> tuple[dict, float]:
                 + ("there" if target._port_present() else "gone"))
         time.sleep(0.02)
     appeared = time.monotonic()
-    text = ""
     while time.monotonic() < appeared + 15:
+        text = ""  # no report pieced together from two connections
         try:
             with serial.Serial(port, 115200, timeout=0.5) as ser:
                 while time.monotonic() < appeared + 15:
-                    text += ser.read(256).decode(errors="replace")
+                    text += read_some(ser).decode(errors="replace")
                     m = re.search(r"GUEST start.*?GUEST end", text, re.S)
                     if m:
                         print("\n" + m[0].replace("\r", ""))
