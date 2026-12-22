@@ -42,7 +42,8 @@ typedef enum {
     UF2_ERR_NONSECURE,
     UF2_ERR_FAMILY,         // any other family
     UF2_ERR_RAM_ONLY,       // targets SRAM
-    UF2_ERR_RANGE,          // outside base .. base + UF2_SLOT_SIZE
+    UF2_ERR_NOT_FLASH,      // outside the flash window altogether
+    UF2_ERR_RANGE,          // in flash, past base + UF2_SLOT_SIZE
     UF2_ERR_NO_MEMORY,      // inside the slot but past the caller's cap
     UF2_ERR_OVERLAP,        // same address, different content
     UF2_ERR_MISSING,        // not every block number arrived

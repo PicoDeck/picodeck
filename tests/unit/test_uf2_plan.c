@@ -34,19 +34,25 @@ static void wr32(uint8_t *p, uint32_t v) {
   wr16(p + 2, v >> 16);
 }
 
-// A picobin block of one item and LAST; next is the loop link from `off`.
-static void put_block(uint32_t off, uint32_t item, uint32_t next_off) {
+// A picobin block of n words of items and LAST; next_off closes the link.
+static void put_items(uint32_t off, const uint32_t *items, uint32_t n,
+                      uint32_t next_off) {
   wr32(s_img + off, 0xffffded3u);
-  wr32(s_img + off + 4, item);
-  wr32(s_img + off + 8, 0x000001ffu);  // LAST, 1 word of items
-  wr32(s_img + off + 12, next_off - off);
-  wr32(s_img + off + 16, 0xab123579u);
+  for (uint32_t i = 0; i < n; i++)
+    wr32(s_img + off + 4 + i * 4, items[i]);
+  uint8_t *last = s_img + off + 4 + n * 4;
+  wr32(last, 0xffu | (n << 8));
+  wr32(last + 4, next_off - off);
+  wr32(last + 8, 0xab123579u);
+}
+
+static void put_block(uint32_t off, uint32_t item, uint32_t next_off) {
+  put_items(off, &item, 1, next_off);
 }
 
 #define IMAGE_TYPE(flags) (0x00000142u | ((uint32_t)(flags) << 16))
 #define EXE_ARM_S_RP2350  0x1021u
 #define IGNORED_ITEM      0x000001feu
-#define PARTITION_ITEM    0x0000010au
 
 // Binary info naming the program; pointers as linked (flash addresses).
 static void put_name(const char *name) {
@@ -193,7 +199,7 @@ static void test_numbering(void) {
   CHECK_EQ_INT(run_patched(3, 24, IMG_PAGES + 1), UF2_ERR_NUMBERING);
   CHECK_EQ_INT(run_patched(0, 24, 0), UF2_ERR_NUMBERING);
   CHECK_EQ_INT(run_patched(3, 20, 2), UF2_ERR_NUMBERING);  // 2 used twice
-  CHECK_EQ_INT(run_patched(0, 24, UF2_MAX_PAGES + 1), UF2_ERR_RANGE);
+  CHECK_EQ_INT(run_patched(0, 24, UF2_MAX_PAGES + 1), UF2_ERR_NUMBERING);
 }
 
 static void test_missing_and_overlap(void) {
@@ -221,8 +227,12 @@ static void test_missing_and_overlap(void) {
 static void test_range_and_cap(void) {
   new_image();
   CHECK_EQ_INT(run_patched(3, 12, BASE + UF2_SLOT_SIZE), UF2_ERR_RANGE);
-  CHECK_EQ_INT(run_patched(3, 12, 0xffffff00u), UF2_ERR_RANGE);
-  CHECK_EQ_INT(run_patched(3, 12, BASE - 256), UF2_ERR_RANGE);
+  CHECK_EQ_INT(run_patched(3, 12, BASE + 0xffff00u), UF2_ERR_RANGE);
+  // Not flash at all: below it, the PSRAM window, XIP SRAM, anywhere else.
+  CHECK_EQ_INT(run_patched(3, 12, BASE - 256), UF2_ERR_NOT_FLASH);
+  CHECK_EQ_INT(run_patched(3, 12, BASE + 0x1000000u), UF2_ERR_NOT_FLASH);
+  CHECK_EQ_INT(run_patched(3, 12, 0x13ffc000u), UF2_ERR_NOT_FLASH);
+  CHECK_EQ_INT(run_patched(3, 12, 0xffffff00u), UF2_ERR_NOT_FLASH);
   CHECK_EQ_INT(run_patched(3, 12, BASE + IMG_SIZE), UF2_ERR_NO_MEMORY);
   CHECK_EQ_INT(run_patched(3, 12, BASE + UF2_SLOT_SIZE - 256),
                UF2_ERR_NO_MEMORY);
@@ -256,17 +266,13 @@ static void test_image_def(void) {
   put_block(END_OFF, IMAGE_TYPE(EXE_ARM_S_RP2350), END_OFF);
   CHECK_EQ_INT(run_image(), UF2_ERR_NO_IMAGE_DEF);
 
-  // A stray marker word before the real block is stepped over.
-  new_image();
-  wr32(s_img + 0x100, 0xffffded3u);
-  CHECK_EQ_INT(run_image(), UF2_OK);
-
   static const uint16_t bad[] = {
       0x1022,  // data image
       0x1001,  // no security stated
       0x1011,  // non-secure
       0x1121,  // RISC-V
       0x0021,  // RP2040
+      0x9021,  // "try before you buy": rom_chain_image() will not boot it
   };
   for (size_t i = 0; i < sizeof(bad) / sizeof(bad[0]); i++) {
     new_image();
@@ -282,6 +288,79 @@ static void test_image_def(void) {
   new_image();
   put_block(BD_OFF, IMAGE_TYPE(EXE_ARM_S_RP2350), BD_OFF);
   CHECK_EQ_INT(run_image(), UF2_OK);
+}
+
+// Only a block's first item, one word long, makes it an IMAGE_DEF.
+static void test_image_def_shape(void) {
+  static const uint32_t second[] = {IGNORED_ITEM,
+                                    IMAGE_TYPE(EXE_ARM_S_RP2350)};
+  new_image();
+  put_items(BD_OFF, second, 2, END_OFF);
+  CHECK_EQ_INT(run_image(), UF2_ERR_NO_IMAGE_DEF);
+
+  static const uint32_t two_words[] = {0x10210242u, 0};
+  new_image();
+  put_items(BD_OFF, two_words, 2, END_OFF);
+  CHECK_EQ_INT(run_image(), UF2_ERR_NO_IMAGE_DEF);
+
+  // At most 0x180 bytes, markers and all: 92 words of items.
+  static uint32_t items[93];
+  for (uint32_t extra = 0; extra < 2; extra++) {
+    uint32_t n = 92 + extra;
+    memset(items, 0, sizeof(items));
+    items[0] = IMAGE_TYPE(EXE_ARM_S_RP2350);
+    items[1] = 0xfeu | ((n - 1) << 8);
+    new_image();
+    memset(s_img + BD_OFF, 0, 20);
+    put_items(0x800, items, n, 0x800);
+    CHECK_EQ_INT(run_image(), extra ? UF2_ERR_NO_IMAGE_DEF : UF2_OK);
+  }
+}
+
+// What the bootrom does after a start marker: a block that is malformed fails
+// the whole image; only items running past its 640-byte buffer are passed over.
+static void test_malformed_blocks(void) {
+  new_image();
+  wr32(s_img + 0x100, 0xffffded3u);  // then zeros: a zero-sized item
+  CHECK_EQ_INT(run_image(), UF2_ERR_BOOT_INFO);
+
+  new_image();
+  put_block(0x100, IGNORED_ITEM, 0x100);
+  wr32(s_img + 0x108, 0x000002ffu);  // LAST with the wrong size
+  CHECK_EQ_INT(run_image(), UF2_ERR_BOOT_INFO);
+
+  new_image();
+  put_block(0x100, IGNORED_ITEM, 0x100);
+  wr32(s_img + 0x110, 0);  // no end marker
+  CHECK_EQ_INT(run_image(), UF2_ERR_BOOT_INFO);
+
+  static const uint32_t overrun[] = {0x0000ff01u,    // 1-byte size, 255 words
+                                     0x000100feu};   // 2-byte size, 256 words
+  for (int i = 0; i < 2; i++) {
+    new_image();
+    wr32(s_img + 0x100, 0xffffded3u);
+    wr32(s_img + 0x104, overrun[i]);
+    CHECK_EQ_INT(run_image(), UF2_OK);  // the real block is further on
+
+    // The same as a linked block is an error.
+    new_image();
+    put_block(BD_OFF, IMAGE_TYPE(EXE_ARM_S_RP2350), END_OFF);
+    wr32(s_img + END_OFF + 4, overrun[i]);
+    CHECK_EQ_INT(run_image(), UF2_ERR_BOOT_INFO);
+  }
+}
+
+// Nothing at 0x10000000: there is no vector table to start.
+static void test_page_zero(void) {
+  new_image();
+  uint32_t n = make_uf2();
+  wr32(s_uf2[0] + 12, BASE + IMG_SIZE - 256);
+  wr32(s_uf2[n - 1] + 12, BASE + IMG_SIZE);
+  static uint8_t big[IMG_SIZE + 256];
+  uf2_plan_init(&s_plan);
+  for (uint32_t i = 0; i < n; i++)
+    CHECK_EQ_INT(uf2_plan_block(&s_plan, s_uf2[i], big, sizeof(big)), UF2_OK);
+  CHECK_EQ_INT(uf2_plan_finish(&s_plan, big), UF2_ERR_BOOT_INFO);
 }
 
 static void test_block_loop(void) {
@@ -300,14 +379,27 @@ static void test_block_loop(void) {
 }
 
 static void test_partition_table(void) {
-  new_image();
-  put_block(BD_OFF, PARTITION_ITEM, END_OFF);
-  put_block(END_OFF, IMAGE_TYPE(EXE_ARM_S_RP2350), BD_OFF);
-  CHECK_EQ_INT(run_image(), UF2_ERR_PARTITION);
-  // Elsewhere in the loop.
-  new_image();
-  put_block(END_OFF, PARTITION_ITEM, BD_OFF);
-  CHECK_EQ_INT(run_image(), UF2_ERR_PARTITION);
+  // One partition: header (count 1), unpartitioned flags, location, flags;
+  // then the same with a 2-byte size.
+  static const uint32_t tables[][4] = {
+      {0x0100040au, 0xfc000000u, 0xfc002000u, 0xfc000000u},
+      {0x0100048au, 0xfc000000u, 0xfc002000u, 0xfc000000u},
+  };
+  for (int i = 0; i < 2; i++) {
+    new_image();
+    put_items(BD_OFF, tables[i], 4, END_OFF);
+    put_block(END_OFF, IMAGE_TYPE(EXE_ARM_S_RP2350), BD_OFF);
+    CHECK_EQ_INT(run_image(), UF2_ERR_PARTITION);
+    // Elsewhere in the loop, and after another item.
+    new_image();
+    put_items(END_OFF, tables[i], 4, BD_OFF);
+    CHECK_EQ_INT(run_image(), UF2_ERR_PARTITION);
+    uint32_t after[5] = {IGNORED_ITEM};
+    memcpy(after + 1, tables[i], sizeof(tables[i]));
+    new_image();
+    put_items(END_OFF, after, 5, BD_OFF);
+    CHECK_EQ_INT(run_image(), UF2_ERR_PARTITION);
+  }
 }
 
 typedef struct {
@@ -484,6 +576,9 @@ int main(void) {
   test_range_and_cap();
   test_family();
   test_image_def();
+  test_image_def_shape();
+  test_malformed_blocks();
+  test_page_zero();
   test_block_loop();
   test_partition_table();
   test_program_name();

@@ -14,17 +14,21 @@
 #define FAMILY_RISCV        0xe48bff5au
 #define FAMILY_ARM_NS       0xe48bff5bu
 
-// picobin (boot/picobin.h).
-#define BLOCK_START     0xffffded3u
-#define BLOCK_END       0xab123579u
-#define BLOCK_MAX_SIZE  0x280u
-#define ITEM_IMAGE_TYPE 0x42u
-#define ITEM_PARTITION  0x0au
-#define ITEM_2BS_SIZE   0x80u  // item type bit: its size is 16 bits
-#define ITEM_LAST       0xffu
-// IMAGE_TYPE: type, security, CPU and chip fields, wanted EXE, S, Arm, RP2350.
-#define IMAGE_TYPE_MASK 0x773fu
-#define IMAGE_TYPE_WANT 0x1021u
+// picobin (boot/picobin.h), read as the bootrom does (varm_blocks.c).
+#define BLOCK_START        0xffffded3u
+#define BLOCK_END          0xab123579u
+#define BLOCK_BUFFER_SIZE  0x280u  // the bootrom's: all it sees of a block
+#define IMAGE_DEF_MAX_SIZE 0x180u
+#define ITEM_PARTITION     0x0au
+#define ITEM_2BS_SIZE      0x80u   // item type bit: its size is 16 bits
+#define ITEM_LAST          0xffu
+// A block is an IMAGE_DEF if its first item starts 0x42 (IMAGE_TYPE), 1 word.
+#define IMAGE_DEF_ITEM     0x0142u
+// IMAGE_TYPE: type, security, CPU, chip and "try before you buy" fields,
+// wanted EXE, S, Arm, RP2350, not TBYB (rom_chain_image() refuses TBYB).
+#define IMAGE_TYPE_MASK    0xf73fu
+#define IMAGE_TYPE_WANT    0x1021u
+#define FLASH_END          (UF2_IMAGE_BASE + 0x1000000u)  // the XIP window
 
 #define IMAGE_DEF_WINDOW 4096u  // the bootrom looks for a block here
 #define MAX_LOOP_BLOCKS  16     // SDK images have 1 or 2
@@ -83,16 +87,17 @@ static uf2_err_t take_block(uf2_plan_t *plan, const uint8_t *block,
         return UF2_ERR_PAGE;
     if (addr >> 28 == 2)
         return UF2_ERR_RAM_ONLY;
-    if (addr < UF2_IMAGE_BASE || addr - UF2_IMAGE_BASE >= UF2_SLOT_SIZE)
+    if (addr < UF2_IMAGE_BASE || addr >= FLASH_END)
+        return UF2_ERR_NOT_FLASH;
+    if (addr - UF2_IMAGE_BASE >= UF2_SLOT_SIZE)
         return UF2_ERR_RANGE;
     uint32_t off = addr - UF2_IMAGE_BASE;
     if (off + UF2_PAGE_SIZE > cap)
         return UF2_ERR_NO_MEMORY;
 
     uint32_t no = rd32(block + 20), num = rd32(block + 24);
-    if (num > UF2_MAX_PAGES)
-        return UF2_ERR_RANGE;
-    if (no >= num || (plan->num_blocks && num != plan->num_blocks))
+    if (num > UF2_MAX_PAGES || no >= num ||
+        (plan->num_blocks && num != plan->num_blocks))
         return UF2_ERR_NUMBERING;
     plan->num_blocks = num;
 
@@ -127,47 +132,56 @@ uf2_err_t uf2_plan_block(uf2_plan_t *plan, const uint8_t block[UF2_BLOCK_SIZE],
 
 typedef struct {
     uint32_t link;       // signed offset to the next block in the loop
-    bool image_def;      // has an IMAGE_TYPE item
+    bool image_def;      // an IMAGE_DEF
     bool wrong_type;     // ... that is not an Arm secure RP2350 EXE
     bool partition;      // has a partition table
 } picobin_t;
 
-// The block at off (< len, word aligned); false if it is not a whole block.
-static bool parse_block(const uint8_t *img, uint32_t len, uint32_t off,
-                        picobin_t *b) {
+typedef enum {
+    BLOCK_OK,
+    BLOCK_NONE,     // no start marker here
+    BLOCK_OVERRUN,  // items run past the buffer: the bootrom searches on
+    BLOCK_BAD,      // malformed: the bootrom gives up on the image
+} block_t;
+
+// The block at off (< len, word aligned).  Past len is erased flash, which
+// reads as a LAST item of the wrong size: BLOCK_BAD.
+static block_t parse_block(const uint8_t *img, uint32_t len, uint32_t off,
+                           picobin_t *b) {
     memset(b, 0, sizeof(*b));
     if (len - off < 4 || rd32(img + off) != BLOCK_START)
-        return false;
-    uint32_t avail = len - off;
-    if (avail > BLOCK_MAX_SIZE)
-        avail = BLOCK_MAX_SIZE;
+        return BLOCK_NONE;
     const uint8_t *p = img + off;
+    uint32_t avail = len - off;
     uint32_t pos = 4;
-    while (pos + 4 <= avail) {
+    while (pos < BLOCK_BUFFER_SIZE) {
+        if (pos + 4 > avail)
+            return BLOCK_BAD;
         uint8_t type = p[pos];
         uint32_t words =
             (type & ITEM_2BS_SIZE) ? rd16(p + pos + 1) : p[pos + 1];
+        if (words == 0)
+            return BLOCK_BAD;
         if (type == ITEM_LAST) {
             // LAST holds the size of the items before it; then link, marker.
-            if (words != (pos - 4) / 4 || pos + 12 > avail ||
-                rd32(p + pos + 8) != BLOCK_END)
-                return false;
+            if (words != (pos - 4) / 4 || pos + 12 > BLOCK_BUFFER_SIZE ||
+                pos + 12 > avail || rd32(p + pos + 8) != BLOCK_END)
+                return BLOCK_BAD;
             b->link = rd32(p + pos + 4);
-            return true;
+            if (rd16(p + 4) == IMAGE_DEF_ITEM &&
+                pos + 12 <= IMAGE_DEF_MAX_SIZE) {
+                b->image_def = true;
+                b->wrong_type =
+                    (rd16(p + 6) & IMAGE_TYPE_MASK) != IMAGE_TYPE_WANT;
+            }
+            return BLOCK_OK;
         }
-        if (words == 0 || words > (avail - pos) / 4)
-            return false;
-        if (type == ITEM_IMAGE_TYPE) {
-            b->image_def = true;
-            if (words != 1 ||
-                (rd16(p + pos + 2) & IMAGE_TYPE_MASK) != IMAGE_TYPE_WANT)
-                b->wrong_type = true;
-        } else if (type == ITEM_PARTITION) {
+        // Bit 7 of the type only says how wide the size is.
+        if ((type & ~ITEM_2BS_SIZE) == ITEM_PARTITION)
             b->partition = true;
-        }
         pos += words * 4;
     }
-    return false;
+    return BLOCK_OVERRUN;
 }
 
 // The first block in the first 4 KB, and the loop it starts.
@@ -177,8 +191,11 @@ static uf2_err_t check_boot_info(const uint8_t *img, uint32_t len) {
     for (;; first += 4) {
         if (first >= IMAGE_DEF_WINDOW || first >= len)
             return UF2_ERR_NO_IMAGE_DEF;
-        if (parse_block(img, len, first, &b))
+        block_t r = parse_block(img, len, first, &b);
+        if (r == BLOCK_OK)
             break;
+        if (r == BLOCK_BAD)
+            return UF2_ERR_BOOT_INFO;
     }
     bool early_def = false, wrong = false, partition = false;
     uint32_t off = first;
@@ -190,7 +207,7 @@ static uf2_err_t check_boot_info(const uint8_t *img, uint32_t len) {
         if (next == first)
             break;
         if (n + 1 >= MAX_LOOP_BLOCKS || next >= len || next % 4 ||
-            !parse_block(img, len, next, &b))
+            parse_block(img, len, next, &b) != BLOCK_OK)
             return UF2_ERR_BOOT_INFO;
         off = next;
     }
@@ -339,6 +356,8 @@ uf2_err_t uf2_plan_finish(uf2_plan_t *plan, const uint8_t *image) {
         return UF2_ERR_EMPTY;
     if (plan->got_blocks != plan->num_blocks)
         return UF2_ERR_MISSING;
+    if (!bit_get(plan->pages, 0))
+        return UF2_ERR_BOOT_INFO;  // no vector table at the image's start
     uf2_err_t err = check_boot_info(image, plan->image_len);
     if (err != UF2_OK)
         return err;
@@ -402,6 +421,7 @@ const char *uf2_err_text(uf2_err_t err) {
     case UF2_ERR_NONSECURE:     return "This program is built for Arm non-secure mode, which PicoDeck can't run.";
     case UF2_ERR_FAMILY:        return "This UF2 file is not an RP2350 program.";
     case UF2_ERR_RAM_ONLY:      return "This program runs only from RAM, which PicoDeck can't start.";
+    case UF2_ERR_NOT_FLASH:     return "This program is built for a memory address that is not in flash.";
     case UF2_ERR_RANGE:         return "This program does not fit in the 4 MB of flash PicoDeck gives it.";
     case UF2_ERR_NO_MEMORY:     return "Not enough free memory to load this program. Reboot and try again.";
     case UF2_ERR_OVERLAP:       return "This UF2 file is damaged: it holds two versions of the same data.";
