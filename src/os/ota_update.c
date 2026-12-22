@@ -30,6 +30,7 @@
 #include "ota_update.h"
 #include "app_stack.h"
 #include "crashlog.h"
+#include "text_wrap.h"
 #include "../drivers/keyboard.h"
 
 #include <stdio.h>
@@ -43,6 +44,7 @@
 #include "pico/stdlib.h"
 
 #include "../drivers/display.h"
+#include "../drivers/flash_protect.h"
 #include "../drivers/sdcard.h"
 #include "umm_malloc.h"
 #include "ui.h"
@@ -85,8 +87,14 @@ static void ota_show_status(const char *line1, const char *line2, uint16_t color
     display_clear(COLOR_BLACK);
     display_draw_text(8, 8, "PicoDeck Firmware Update", COLOR_CYAN, COLOR_BLACK);
     display_draw_text(8, 140, line1, color, COLOR_BLACK);
-    if (line2)
-        display_draw_text(8, 156, line2, COLOR_GRAY, COLOR_BLACK);
+    for (int y = 156; line2 && *line2; y += 12) {  // a refusal may need two lines
+        char row[(320 - 8) / 6 + 1];
+        int len;
+        const char *next = dlg_next_line(line2, (int)sizeof(row) - 1, &len);
+        snprintf(row, sizeof(row), "%.*s", len, line2);
+        display_draw_text(8, y, row, COLOR_GRAY, COLOR_BLACK);
+        line2 = next;
+    }
     display_flush();
     display_set_font(saved_font);
 }
@@ -246,6 +254,16 @@ bool ota_apply_update(void) {
     printf("[OTA] Applying firmware update from %s\n", OTA_BIN_PATH);
 
     const char *reason = NULL;
+
+    // Left on by a UF2 guest, and not lifted at this boot: the chip would ignore
+    // every write, and the old firmware start with the update marked as done.
+    // As read then: a new read would reset the PSRAM's window.
+    if (flash_status_protected(flash_protect_last_status())) {
+        reason = "Flash is write-protected. Turn the PicoCalc off with USB "
+                 "unplugged, then try again.";
+        printf("[OTA] Refusing: the flash chip is write-protected\n");
+        goto fail;
+    }
 
     // Open the firmware file
     int file_size = sdcard_fsize(OTA_BIN_PATH);

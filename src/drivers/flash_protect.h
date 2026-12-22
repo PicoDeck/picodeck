@@ -18,14 +18,26 @@ typedef struct {
     uint8_t sr1, sr2, sr3;
 } flash_chip_status_t;
 
+#define FLASH_SR1_PROTECT 0x7Cu  // SEC, TB, BP2-0
+#define FLASH_SR2_CMP     0x40u  // inverts what SR1 protects
+
+// Some of the chip may ignore writes.  Never true of a chip we do not know,
+// whose bits may mean something else.
+static inline bool flash_status_protected(const flash_chip_status_t *st) {
+    return st->jedec == FLASH_PROTECT_JEDEC &&
+           ((st->sr1 & FLASH_SR1_PROTECT) || (st->sr2 & FLASH_SR2_CMP));
+}
+
 // Reads the chip's id and status, keeps them for flash_protect_boot_status(),
-// and lifts any protection: it outlives every reset but a loss of power.
+// and lifts any protection: it outlives every reset but a loss of power.  A
+// chip that does not answer reads as all zeros: unsupported.
 void flash_protect_boot(void);
 
 // As flash_protect_boot() found the chip, before it changed anything.
 const flash_chip_status_t *flash_protect_boot_status(void);
 
-// The chip as last read, after any protecting or releasing this boot.
+// The chip as last read, after any protecting or releasing this boot.  If
+// flash_status_protected() still holds, a flash write would silently do nothing.
 const flash_chip_status_t *flash_protect_last_status(void);
 
 // The chip is one that flash_protect_os() can protect.
