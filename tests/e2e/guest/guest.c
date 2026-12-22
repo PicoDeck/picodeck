@@ -9,7 +9,7 @@
 //
 // The report, one marker a line, repeated every second:
 //   GUEST start build=A hold=0
-//   GUEST entry primask=0 enabled=00000000,00000000  (as PicoDeck entered it)
+//   GUEST entry primask=0 enabled=<2 words> pending=<3 words>  (as PicoDeck entered it)
 //   GUEST atrans base=0x400000 size=0x400000
 //   GUEST bootram <5 words>      (the bootrom's XIP setup for this image)
 //   GUEST flash jedec=ef4018 sr=34,02,60

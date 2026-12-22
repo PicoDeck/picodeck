@@ -9,7 +9,7 @@
 // and after, and makes two kinds of call that must be stopped.  Then it
 // prints a report over USB serial, repeated every second, and resets:
 //   GUEST start build=A hold=0
-//   GUEST entry primask=0 enabled=00000000,00000000
+//   GUEST entry primask=0 enabled=<2 words> pending=<3 words>
 //   GUEST atrans base=0x400000 size=0x400000
 //   GUEST bootram mode=3 clkdiv=3
 //   GUEST storage before=blank count=0      (or kept, or other)

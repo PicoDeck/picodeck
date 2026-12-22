@@ -455,15 +455,18 @@ def read_guest(target, timeout: float = 60.0, parse=None) -> tuple[dict, float]:
 
 
 def parse_entry(text: str) -> tuple[int, ...]:
-    """PRIMASK and the enabled interrupts, as the guest was entered."""
-    m = re.search(r"entry primask=(\d) enabled=(\w{8}),(\w{8})", text)
-    return int(m[1]), int(m[2], 16), int(m[3], 16)
+    """PRIMASK, the enabled interrupts (2 words) and the pending ones (2, then
+    SysTick and PendSV), as the guest was entered."""
+    m = re.search(r"entry primask=(\d) enabled=(\w{8}),(\w{8}) "
+                  r"pending=(\w{8}),(\w{8}),(\w{8})", text)
+    return tuple(int(v, 16) for v in m.groups())
 
 
-# As the boot ROM enters a program after a reset: interrupts on, none enabled.
+# As the boot ROM enters a program after a reset: interrupts on, none enabled
+# or pending.
 # A guest built with an SDK before 2.2.0 never turns them on itself, and with
 # them off has no USB and hangs (MicroPython did, at its first save).
-CLEAN_ENTRY = (0, 0, 0)
+CLEAN_ENTRY = (0, 0, 0, 0, 0, 0)
 
 
 def parse_report(text: str) -> dict:
@@ -504,7 +507,7 @@ def parse_save_report(text: str) -> dict:
 
 
 SAVE_REPORT = """GUEST start build=B hold=0 nonce=01234567
-GUEST entry primask=1 enabled=0000000c,00000001
+GUEST entry primask=1 enabled=0000000c,00000001 pending=00000008,00000000,10000000
 GUEST atrans base=0x800000 size=0x400000
 GUEST bootram mode=3 clkdiv=3
 GUEST storage before=blank count=0
@@ -519,7 +522,7 @@ GUEST end"""
 
 def test_parse_save_report():
     assert parse_save_report(SAVE_REPORT) == {
-        "build": "B", "nonce": "01234567", "entry": (1, 0xc, 1),
+        "build": "B", "nonce": "01234567", "entry": (1, 0xc, 1, 8, 0, 1 << 28),
         "base": 0x800000, "xip": (3, 3),
         "ratio": 99, "before": ("blank", 0), "after": ("kept", 1),
         "beyond": ("stopped", "stopped"), "wrap": ("skipped", "ran"),

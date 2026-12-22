@@ -36,7 +36,9 @@ static void set_error(guest_err_t err, uint32_t detail) {
 // reset: interrupts on, but none enabled or pending.  The SDK's own wrapper
 // masks them around the call, and so for good in the guest: only start-up code
 // from SDK 2.2.0 on unmasks them.  An older guest then has no USB or timers and
-// hangs at the first thing that waits for one.
+// hangs at the first thing that waits for one.  Nothing of PicoDeck's may stay
+// enabled: the ROM remaps the flash while it checks the image, so a handler in
+// flash would run the guest's bytes.
 static int chain_image(uint8_t *work, uint32_t work_size, uint32_t base, uint32_t size) {
     rom_chain_image_fn chain =
         (rom_chain_image_fn)rom_func_lookup_inline(ROM_FUNC_CHAIN_IMAGE);
