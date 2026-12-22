@@ -37,6 +37,7 @@ The bracket holds the app's display name (`"name"` in `app.json`). The line unde
 | `LUA PANIC` | An error outside any protected call. The device shows it and reboots |
 | `NATIVE ERROR` | The loader refused a native app (`main.elf`) or could not start it |
 | `APP FAILED` | The launcher refused to start an app: an invalid `id`, or `min_psram_kb` not met |
+| `GUEST FAILED` | A [UF2 program](UF2-Guests.md) could not be installed or started |
 | `OTA REJECTED` | A firmware update failed its checks at boot; the image is renamed `update.bin.rejected` |
 | `OTA IGNORED` | `/system/update.bin` was there with no update requested; it is renamed `update.bin.stale` |
 | `OS ERROR` | The launcher itself failed to start |

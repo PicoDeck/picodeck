@@ -23,6 +23,10 @@
         "page": "Opening-Files.md"
       },
       {
+        "label": "Running UF2 Programs",
+        "page": "UF2-Guests.md"
+      },
+      {
         "label": "Publishing Apps",
         "page": "Publishing-Apps.md"
       },
