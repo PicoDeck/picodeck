@@ -188,6 +188,8 @@ tests/e2e/
 ├── apps/<name>/         fixture apps (app.json + main.lua), staged onto every SD card
 ├── native/              source + Makefile of the native fixtures (apps/native_api_probe,
 │                        apps/native_leaky, fixtures/native_pad_probe)
+├── guest/               source + CMakeLists.txt of the UF2 guests in fixtures/uf2_guest/, which
+│                        test_uf2_guests_hw.py installs on a device (rebuild: see its CMakeLists.txt)
 ├── elfgen.py            struct.pack ELF32 builder, valid or malformed, for the loader tests
 ├── fixtures/fonts/      golden PNGs
 ├── fixtures/native_pad_probe/  the gbc / c64 gamepad adapters (staged by test_gamepad.py)
