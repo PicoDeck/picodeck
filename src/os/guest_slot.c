@@ -82,19 +82,50 @@ static bool seq_newer(uint32_t a, uint32_t b) {
     return (int32_t)(a - b) > 0;
 }
 
+bool guest_record_saves(const guest_record_t *rec) {
+    return guest_record_valid(rec) && (rec->flags & GUEST_FLAG_SAVES);
+}
+
+bool guest_record_xip_words(const guest_record_t *rec, uint32_t *mode,
+                            uint32_t *clkdiv) {
+    if (!guest_record_saves(rec)) return false;
+    *mode = rec->flags >> 8 & 0xffu;
+    *clkdiv = rec->flags >> 16 & 0xffu;
+    return true;
+}
+
+bool guest_record_is_program(const guest_record_t *rec, const char *path,
+                             uint32_t image_len, uint32_t image_crc,
+                             guest_match_t match) {
+    return guest_record_has_image(rec, image_len, image_crc) &&
+           same_path(rec->path, path) &&
+           (match != GUEST_MATCH_NONE || guest_record_saves(rec));
+}
+
+guest_loss_t guest_slot_loss(const guest_record_t *rec, const char *path) {
+    if (!guest_record_saves(rec)) return GUEST_LOSS_NONE;
+    return same_path(rec->path, path) ? GUEST_LOSS_OWN : GUEST_LOSS_OTHER;
+}
+
+// Whether a should be replaced before b; both valid.
+static bool goes_first(const guest_record_t *a, const guest_record_t *b) {
+    bool saves = guest_record_saves(a);
+    if (saves != guest_record_saves(b)) return !saves;
+    return seq_newer(b->seq, a->seq);
+}
+
 int guest_slot_choose(const guest_record_t recs[GUEST_SLOT_COUNT],
                       const char *path) {
-    int empty = -1, oldest = 0;
+    int empty = -1, first = -1;
     for (int i = 0; i < GUEST_SLOT_COUNT; i++) {
         if (!guest_record_valid(&recs[i])) {
             if (empty < 0) empty = i;
             continue;
         }
         if (same_path(recs[i].path, path)) return i;
-        // oldest only matters if no slot is empty, so recs[oldest] is valid.
-        if (seq_newer(recs[oldest].seq, recs[i].seq)) oldest = i;
+        if (first < 0 || goes_first(&recs[i], &recs[first])) first = i;
     }
-    return empty >= 0 ? empty : oldest;
+    return empty >= 0 ? empty : first;
 }
 
 uint32_t guest_next_seq(const guest_record_t recs[GUEST_SLOT_COUNT]) {

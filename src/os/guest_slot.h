@@ -35,7 +35,15 @@ static inline uint32_t guest_record_offset(int slot) {
 #define GUEST_RECORD_COMPLETE 0x454E4F44u  // "DONE"
 #define GUEST_PATH_MAX        216          // including the NUL
 
-#define GUEST_FLAG_PATCHED 0x1u
+// The program saves files in its slot, so its image was patched to write there
+// and has a start stub.  The stub's two words (uf2_stub.h) are kept too: they
+// can differ between boots, and the same file must give the same image again.
+// Firmware before saving programs wrote 0 here: those programs do not save.
+#define GUEST_FLAG_SAVES 0x1u  // mode in bits 8-15, clkdiv in 16-23
+
+static inline uint32_t guest_flags_saves(uint32_t mode, uint32_t clkdiv) {
+    return GUEST_FLAG_SAVES | (mode & 0xffu) << 8 | (clkdiv & 0xffu) << 16;
+}
 
 // Exactly one flash page.
 typedef struct {
@@ -86,8 +94,32 @@ guest_match_t guest_record_match(const guest_record_t *rec, const char *path,
 bool guest_record_has_image(const guest_record_t *rec, uint32_t image_len,
                             uint32_t image_crc);
 
+// A valid record of a program that saves files in its slot.
+bool guest_record_saves(const guest_record_t *rec);
+
+// The stub's words, if guest_record_saves().
+bool guest_record_xip_words(const guest_record_t *rec, uint32_t *mode,
+                            uint32_t *clkdiv);
+
+// Whether the slot already holds the program just read from path: start it, and
+// write nothing.  match is guest_record_match()'s answer.  A file with another
+// date but the same contents counts only for a program that saves: copying it
+// again would erase its files for nothing.
+bool guest_record_is_program(const guest_record_t *rec, const char *path,
+                             uint32_t image_len, uint32_t image_crc,
+                             guest_match_t match);
+
+// Whose saved files go if path is copied into the slot of rec.
+typedef enum {
+    GUEST_LOSS_NONE,
+    GUEST_LOSS_OWN,    // an older copy of the same program
+    GUEST_LOSS_OTHER,  // the program at rec->path
+} guest_loss_t;
+
+guest_loss_t guest_slot_loss(const guest_record_t *rec, const char *path);
+
 // The slot to install path into: the one already holding that path, else an
-// empty one, else the least recently installed.
+// empty one, else the oldest program that does not save, else the oldest.
 int guest_slot_choose(const guest_record_t recs[GUEST_SLOT_COUNT],
                       const char *path);
 

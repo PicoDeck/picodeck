@@ -48,7 +48,7 @@ static void test_crc32(void) {
 static void test_make(void) {
   guest_record_t r;
   CHECK(guest_record_make(&r, PATH_A, 7, 1000, 0x5B961234u, 4096,
-                          0xDEADBEEFu, GUEST_FLAG_PATCHED));
+                          0xDEADBEEFu, GUEST_FLAG_SAVES));
   CHECK_EQ_U32(r.magic, GUEST_RECORD_MAGIC);
   CHECK_EQ_U32(r.version, GUEST_RECORD_VERSION);
   CHECK_EQ_U32(r.seq, 7);
@@ -56,7 +56,7 @@ static void test_make(void) {
   CHECK_EQ_U32(r.mtime, 0x5B961234u);
   CHECK_EQ_U32(r.image_len, 4096);
   CHECK_EQ_U32(r.image_crc, 0xDEADBEEFu);
-  CHECK_EQ_U32(r.flags, GUEST_FLAG_PATCHED);
+  CHECK_EQ_U32(r.flags, GUEST_FLAG_SAVES);
   CHECK_STR(r.path, PATH_A);
   CHECK_EQ_U32(r.complete, 0xFFFFFFFFu);
   CHECK(!guest_record_valid(&r));
@@ -197,6 +197,95 @@ static void test_match_time_unknown(void) {
   CHECK(!guest_record_has_image(&r, 512, 0xCAFE));
 }
 
+// A page exactly as stage 1 firmware wrote it (flags 0): still valid, and the
+// program does not save.
+static void test_stage_1_record(void) {
+  uint8_t page[256] = {0};
+  static const uint32_t head[8] = {0x54534750u, 1, 6, 1000, T_FILE, 4096,
+                                   0xDEADBEEFu, 0};
+  static const uint32_t tail[2] = {0x65355152u, 0x454E4F44u};
+  memcpy(page, head, sizeof head);
+  strcpy((char *)page + 32, PATH_A);
+  memcpy(page + 248, tail, sizeof tail);
+  guest_record_t r;
+  memcpy(&r, page, sizeof r);
+  CHECK(guest_record_valid(&r));
+  CHECK(!guest_record_saves(&r));
+  CHECK_EQ_INT(guest_record_match(&r, PATH_A, 1000, T_FILE, T_NORTC), GUEST_MATCH_FILE);
+  uint32_t mode, clkdiv;
+  CHECK(!guest_record_xip_words(&r, &mode, &clkdiv));
+}
+
+static guest_record_t saving_rec(const char *path, uint32_t seq) {
+  guest_record_t r;
+  CHECK(guest_record_make(&r, path, seq, 1000, T_FILE, 4096, 0xDEADBEEFu,
+                          guest_flags_saves(3, 24)));
+  guest_record_complete(&r);
+  return r;
+}
+
+static void test_saves(void) {
+  guest_record_t r = saving_rec(PATH_A, 1);
+  uint32_t mode = 9, clkdiv = 9;
+  CHECK(guest_record_saves(&r));
+  CHECK(guest_record_xip_words(&r, &mode, &clkdiv));
+  CHECK_EQ_U32(mode, 3);
+  CHECK_EQ_U32(clkdiv, 24);
+  r.complete = 0xFFFFFFFFu;
+  CHECK(!guest_record_saves(&r));
+  r = complete_rec(PATH_A, 1);
+  CHECK(!guest_record_saves(&r));
+  r = erased_rec();
+  CHECK(!guest_record_saves(&r));
+}
+
+// What starts without a question once the file has been read, and whose saved
+// files a copy into the slot would erase.
+static void test_same_program_and_loss(void) {
+  const uint32_t len = 4096, crc = 0xDEADBEEFu;
+  guest_record_t old = saving_rec(PATH_A, 1);
+  CHECK_EQ_INT(guest_slot_loss(&old, PATH_A), GUEST_LOSS_OWN);
+  CHECK_EQ_INT(guest_slot_loss(&old, "/PICO2-apps/nes.UF2"), GUEST_LOSS_OWN);
+  CHECK_EQ_INT(guest_slot_loss(&old, PATH_B), GUEST_LOSS_OTHER);
+  // A saving program's files outlive a new date on the same file.
+  CHECK(guest_record_is_program(&old, PATH_A, len, crc, GUEST_MATCH_IMAGE));
+  CHECK(guest_record_is_program(&old, PATH_A, len, crc, GUEST_MATCH_NONE));
+  CHECK(!guest_record_is_program(&old, PATH_A, len, crc + 1, GUEST_MATCH_IMAGE));
+  CHECK(!guest_record_is_program(&old, PATH_A, len + 256, crc, GUEST_MATCH_IMAGE));
+  CHECK(!guest_record_is_program(&old, PATH_B, len, crc, GUEST_MATCH_NONE));
+
+  old = complete_rec(PATH_A, 1);
+  CHECK_EQ_INT(guest_slot_loss(&old, PATH_A), GUEST_LOSS_NONE);
+  CHECK_EQ_INT(guest_slot_loss(&old, PATH_B), GUEST_LOSS_NONE);
+  CHECK(guest_record_is_program(&old, PATH_A, len, crc, GUEST_MATCH_IMAGE));
+  CHECK(!guest_record_is_program(&old, PATH_A, len, crc, GUEST_MATCH_NONE));
+
+  old = erased_rec();
+  CHECK_EQ_INT(guest_slot_loss(&old, PATH_A), GUEST_LOSS_NONE);
+  CHECK(!guest_record_is_program(&old, PATH_A, len, crc, GUEST_MATCH_NONE));
+}
+
+static void test_choose_keeps_saved_files(void) {
+  guest_record_t recs[2];
+  for (int saver = 0; saver < 2; saver++) {
+    for (uint32_t seq = 4; seq <= 6; seq += 2) {  // older or newer than the other
+      recs[saver] = saving_rec(PATH_A, seq);
+      recs[!saver] = complete_rec(PATH_B, 5);
+      CHECK_EQ_INT(guest_slot_choose(recs, PATH_C), !saver);
+      CHECK_EQ_INT(guest_slot_choose(recs, PATH_A), saver);  // its own slot
+      recs[!saver] = erased_rec();
+      CHECK_EQ_INT(guest_slot_choose(recs, PATH_C), !saver);
+    }
+  }
+  // Two that save: the older, over a wrapped sequence too.
+  recs[0] = saving_rec(PATH_A, 6);
+  recs[1] = saving_rec(PATH_B, 5);
+  CHECK_EQ_INT(guest_slot_choose(recs, PATH_C), 1);
+  recs[0] = saving_rec(PATH_A, 0xFFFFFFFFu);
+  recs[1] = saving_rec(PATH_B, 0);
+  CHECK_EQ_INT(guest_slot_choose(recs, PATH_C), 0);
+}
+
 static void test_choose(void) {
   guest_record_t recs[2] = {erased_rec(), erased_rec()};
   CHECK_EQ_INT(guest_slot_choose(recs, PATH_A), 0);
@@ -258,7 +347,11 @@ int main(void) {
   test_torn();
   test_match();
   test_match_time_unknown();
+  test_stage_1_record();
+  test_saves();
+  test_same_program_and_loss();
   test_choose();
+  test_choose_keeps_saved_files();
   test_seq();
   return check_report("test_guest_slot");
 }
