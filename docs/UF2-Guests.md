@@ -4,7 +4,7 @@ title: "Running UF2 Programs"
 
 PicoDeck can start other PicoCalc firmware from its launcher: the `.uf2` files you would otherwise flash in place of PicoDeck. PicoDeck stays in place, and comes back when the board restarts.
 
-Rogue has been run this way, and the PicoCalc NES emulator has been started. Other programs may work, but have not been tried.
+Several programs [have been tried](#programs-tried). Others may work.
 
 **A UF2 program is not a PicoDeck app.** It runs without PicoDeck: there is no sandbox and no system menu, and it can read, change and delete everything on the SD card. Run only programs you trust, and keep a copy of what matters on the card.
 
@@ -57,8 +57,24 @@ Everything else is refused, with the reason on the screen:
 
 PicoDeck runs UF2 programs only on a board with a **W25Q128** flash chip, because it relies on that chip's write protection.
 
+## Programs tried
+
+On a real PicoCalc:
+
+| Program | Result |
+|---|---|
+| Rogue | Plays. |
+| Frotz | Runs. It looks for its stories in `/Stories` on the card. |
+| NES (PicoCalc_NES v1.0) | Starts and reads a FAT32 card; no game was tried. It cannot read exFAT. |
+| PicoCalcTRS | Starts, and asks for files it needs. |
+| umac | Starts, and asks for a disk image. |
+| Fuzix v1.1 | Starts, and shows its text with USB unplugged. It needs its own disk partition on the card, which was not tried. |
+
+Many programs need their own files on the card. A "file not found" message once a program is running comes from that program, not from PicoDeck: its own instructions say what to copy, and where.
+
 ## If it does not work
 
+- **The screen stays blank with USB connected.** Some programs send their text to a computer over USB when one is connected. Fuzix looks for one for up to 5 seconds as it starts. Return to PicoDeck, unplug USB, start the program again and wait about 10 seconds.
 - **The program cannot read the card.** PicoDeck reads FAT32 and exFAT cards, but some programs read only FAT32. PicoDeck says so when it asks to run the program, if your card is exFAT. Back up the card and format it as FAT32.
-- **The screen stays black, or the program hangs.** Return to PicoDeck as above. The program may need different hardware.
+- **The screen stays blank without USB too, or the program hangs.** Return to PicoDeck as above. The program may need different hardware.
 - **PicoDeck comes back with `Cannot run UF2 program:`.** The reason is under it, and in `/system/error.log` as [`GUEST FAILED`](Crash-Logging-and-Watchdog.md#errorlog).
