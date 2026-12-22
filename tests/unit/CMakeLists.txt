@@ -331,6 +331,14 @@ picodeck_unit_test(test_guest_slot SOURCES ${SRC}/os/guest_slot.c
                 ${PICODECK_ROOT}/third_party/miniz/miniz_tdef.c
                 INCLUDES ${PICODECK_ROOT}/third_party/miniz
                 ${CMAKE_BINARY_DIR}/generated/miniz)
+# What is written there: a program that saves is patched and gets a stub.
+picodeck_unit_test(test_guest_image SOURCES ${SRC}/os/guest_image.c ${SRC}/os/guest_slot.c
+                ${SRC}/os/uf2_plan.c ${SRC}/os/uf2_patch.c ${SRC}/os/uf2_stub.c
+                ${PICODECK_ROOT}/third_party/miniz/miniz.c
+                ${PICODECK_ROOT}/third_party/miniz/miniz_tinfl.c
+                ${PICODECK_ROOT}/third_party/miniz/miniz_tdef.c
+                INCLUDES ${PICODECK_ROOT}/third_party/miniz
+                ${CMAKE_BINARY_DIR}/generated/miniz)
 # The order of an install's flash writes, over a fake flash with power cuts.
 picodeck_unit_test(test_guest_write SOURCES ${SRC}/os/guest_write.c ${SRC}/os/guest_slot.c
                 ${PICODECK_ROOT}/third_party/miniz/miniz.c

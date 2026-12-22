@@ -7,6 +7,7 @@
 #include "../drivers/flash_protect.h"
 #include "../drivers/keyboard.h"
 #include "guest_slot.h"
+#include "uf2_stub.h"
 #include "hardware/regs/addressmap.h"
 #include "hardware/structs/watchdog.h"
 #include "hardware/sync.h"
@@ -18,6 +19,7 @@
 // What rom_chain_image() asks for (pico/bootrom.h).
 #define CHAIN_WORK_AREA 3264u
 
+static uint32_t s_xip_words[2];
 static guest_err_t s_err;
 static uint32_t s_err_detail;
 static bool s_err_taken;
@@ -52,7 +54,19 @@ static void start_guest(int slot) {
     flash_protect_os(false);
 }
 
+void guest_xip_words(uint32_t *mode, uint32_t *clkdiv) {
+    bool ok = uf2_xip_words_ok(s_xip_words[0], s_xip_words[1]);
+    *mode = ok ? s_xip_words[0] : 3;
+    *clkdiv = ok ? s_xip_words[1] : 3;
+}
+
 void guest_boot_check(void) {
+    // Words 3 and 4 of boot RAM, before a rom_chain_image() that comes back
+    // can have replaced them.
+    const volatile uint32_t *bootram = (const volatile uint32_t *)BOOTRAM_BASE;
+    s_xip_words[0] = bootram[3];
+    s_xip_words[1] = bootram[4];
+
     uint32_t w[4];
     for (int i = 0; i < 4; i++)
         w[i] = watchdog_hw->scratch[i];

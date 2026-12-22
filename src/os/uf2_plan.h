@@ -53,7 +53,6 @@ typedef enum {
     UF2_ERR_IMAGE_TYPE,     // IMAGE_DEF is not an Arm secure RP2350 EXE
     UF2_ERR_PARTITION,      // partition table in the block loop
     UF2_ERR_PICODECK,       // program name is picodeck
-    UF2_ERR_SAVES_TO_FLASH, // for callers of uf2_scan_flash_writers()
     UF2_ERR_WRITER_UNKNOWN, // from uf2_patch_flash_writers()
     UF2_ERR_SEALED,         // from uf2_add_start_stub(), as are the next two
     UF2_ERR_START_UNKNOWN,

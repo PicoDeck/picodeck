@@ -596,8 +596,6 @@ static void test_scan(void) {
 }
 
 static void test_texts(void) {
-  CHECK_STR(uf2_err_text(UF2_ERR_SAVES_TO_FLASH),
-            "This program saves to flash, which PicoDeck can't run yet.");
   CHECK_STR(uf2_err_text(UF2_ERR_WRITER_UNKNOWN),
             "PicoDeck doesn't recognise how this program saves to flash.");
   for (int e = UF2_OK; e <= UF2_ERR_NO_ROOM; e++) {

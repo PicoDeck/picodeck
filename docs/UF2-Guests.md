@@ -25,7 +25,22 @@ The first time, PicoDeck checks the file and asks before it runs it. Answer **En
 
 The copy is only needed the first time: after that, the program starts without a question. If its file has changed, PicoDeck asks and copies the new one.
 
-Flash memory has room for two programs. A third replaces the one copied longest ago. Nothing is lost by that: the file is still on the card, and PicoDeck asks and copies it again when you next start it.
+Flash memory has room for two programs. A third replaces one of them: the one copied longest ago, but a program that [keeps saved files](#programs-that-save-files) only if both do. For any other program nothing is lost by that: the file is still on the card, and PicoDeck asks and copies it again when you next start it.
+
+## Programs that save files
+
+Many programs save to the SD card. Those files are ordinary files on the card, and nothing here applies to them.
+
+Some save to the Pico's own flash instead: their settings, or a small disk of their own. PicoDeck runs these too, if they save with the Pico SDK's standard functions. When it copies such a program, it adapts the copy so that everything it saves stays in that program's own 4 MB of flash. The file on the card is not changed. The question before the first start says that the program keeps its saved files in flash memory.
+
+The saved files are still there each time you start the program, and after an update of PicoDeck. They are erased:
+
+- **when another program takes its place.** That happens only when both places hold programs with saved files. PicoDeck names the program that would go, and says that its saved files will be erased;
+- **when its own `.uf2` file changes**, for example to a newer version. PicoDeck says so before it copies the new one.
+
+Answer **Esc** and nothing is erased. **There is no backup**: PicoDeck cannot copy these files to the card, and erased files cannot be brought back. If the program can copy its files to the card itself, do that before you say yes.
+
+If you rename or move the `.uf2` file, PicoDeck takes it for another program, which starts without the saved files. They stay under the old name until that copy is replaced.
 
 ## Come back to PicoDeck
 
@@ -42,14 +57,17 @@ A program must be:
 - built for the **RP2350** (Pico 2) and its Arm cores;
 - made for the PicoCalc: PicoDeck does not adapt it to the screen or keyboard;
 - 4 MB or smaller;
-- one that does not save to the Pico's own flash. Saving to the SD card is fine.
+- one that saves to the SD card, not at all, or to the Pico's own flash [with the SDK's standard functions](#programs-that-save-files).
 
 Everything else is refused, with the reason on the screen:
 
 | What you see | Why |
 |---|---|
 | `This program is for the RP2040 (Pico 1), not the RP2350.` | It was built for the original Pico. Look for a Pico 2 version. |
-| `This program saves to flash, which PicoDeck can't run yet.` | It contains code that writes to the Pico's flash, where it could overwrite PicoDeck. |
+| `PicoDeck doesn't recognise how this program saves to flash.` | It writes to the Pico's flash in its own way, or expects a chip larger than 4 MB. PicoDeck cannot be sure to keep those writes away from itself. |
+| `PicoDeck doesn't recognise how this program starts.` | It saves to flash, and is put together in an unusual way, so PicoDeck cannot adapt it. |
+| `This program is signed or checksummed, so PicoDeck can't adapt it.` | It saves to flash, and would no longer match its own signature once adapted. |
+| `This program has no room for the start-up code PicoDeck must add.` | It saves to flash, and leaves no free space at its end. Another version of it may. |
 | `This program runs only from RAM, which PicoDeck can't start.` | PicoDeck starts programs from flash only. |
 | `This program does not fit in the 4 MB of flash PicoDeck gives it.` | It is too large, or keeps data beyond the first 4 MB. |
 | `This program is built for RISC-V. PicoDeck runs only Arm programs.` | Look for an Arm version. |

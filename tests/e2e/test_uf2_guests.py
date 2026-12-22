@@ -12,14 +12,19 @@ from __future__ import annotations
 
 import json
 import re
+import struct
+import time
 
 import pytest
 
 import uf2gen
+from dialog_text import dialog_text
 from helpers import launcher_app_cap, new_simulator, stage_lua_app
-from hw_target import SimTarget
+from hw_target import E2E_DIR, SimTarget
 
 NEEDS_HARDWARE = "This program is fine, but starting it needs hardware"
+# A real program that saves with the SDK's flash functions.
+SAVES = (E2E_DIR / "fixtures" / "uf2_guest" / "guest_save.uf2").read_bytes()
 
 
 def _put(sd, name, data=None):
@@ -116,8 +121,8 @@ REFUSED = {
     "empty": (b"", "This UF2 file is incomplete. Copy or download it again."),
     "not_a_uf2": (b"hello" * 1024, "This is not a UF2 file, or the file is damaged."),
     "bad_magic": (b"\0" * 1024, "This is not a UF2 file, or the file is damaged."),
-    "saves": (uf2gen.uf2(uf2gen.image(code=uf2gen.FLASH_WRITER)),
-              "This program saves to flash, which PicoDeck can't run yet."),
+    "saves_oddly": (uf2gen.uf2(uf2gen.image(code=uf2gen.FLASH_WRITER)),
+                    "PicoDeck doesn't recognise how this program saves to flash."),
     "rp2040": (uf2gen.uf2(uf2gen.image(), family=uf2gen.FAMILY_RP2040),
                "This program is for the RP2040 (Pico 1), not the RP2350."),
     "riscv": (uf2gen.uf2(uf2gen.image(), family=uf2gen.FAMILY_RP2350_RISCV),
@@ -172,6 +177,57 @@ def test_a_sparse_image_still_loads(sim_factory, test_sd_card):
     _put(test_sd_card, "sparse.uf2", b"".join(blocks))
     outcome = _launch(_boot(sim_factory, test_sd_card), "sparse")
     assert NEEDS_HARDWARE in outcome["error"], outcome
+
+
+@pytest.mark.sd(fixtures=[])
+def test_a_program_that_saves(sim_factory, test_sd_card):
+    """It is patched and given a start stub, and then only lacks a slot."""
+    _put(test_sd_card, "saver.uf2", SAVES)
+    outcome = _launch(_boot(sim_factory, test_sd_card), "saver")
+    assert NEEDS_HARDWARE in outcome["error"], outcome
+
+
+@pytest.mark.sd(fixtures=[])
+def test_a_program_that_saves_with_a_gap(sim_factory, test_sd_card):
+    """Two pages are missing in the middle, so the buffer made for the file
+    holds the image exactly, without the page the stub needs."""
+    blocks = [bytearray(SAVES[i:i + 512]) for i in range(0, len(SAVES), 512)]
+    keep = [b for b in blocks if struct.unpack_from("<I", b, 28)[0] ==
+            uf2gen.FAMILY_RP2350_ARM_S]
+    # The SDK puts one block for an erratum in front, which is no part of it.
+    assert len(blocks) - len(keep) == 1
+    del keep[60:62]
+    for n, b in enumerate(keep):
+        b[20:28] = struct.pack("<II", n, len(keep))
+    last = struct.unpack_from("<I", keep[-1], 12)[0] - uf2gen.FLASH_BASE
+    data = bytes(blocks[0]) + b"".join(keep)
+    assert last // 256 + 1 == len(data) // 512 + 1  # the pages in the buffer
+    _put(test_sd_card, "gap.uf2", data)
+    outcome = _launch(_boot(sim_factory, test_sd_card), "gap")
+    assert NEEDS_HARDWARE in outcome["error"], outcome
+
+
+ASK = ("Run New Game v1.2 (beta)?\n\nThis replaces BareMSX, and its saved files "
+       "will be erased.\n\nIt's 100% #1: {a_b} \"quoted\" ~/x|y^z`")
+
+
+@pytest.mark.sd(fixtures=[])
+def test_the_dialog_can_be_read(sim_factory, test_sd_card):
+    """dialog_text(), with which the hardware tests read PicoDeck's questions."""
+    lua = "\n".join(["picocalc.display.clear(0)", "picocalc.display.flush()",
+                     "picocalc.sys.log('ASKING')",
+                     f"picocalc.ui.confirm({json.dumps(ASK)})"])
+    stage_lua_app(test_sd_card, "asker", lua, id="com.test.asker")
+    sim = _boot(sim_factory, test_sd_card)
+    assert dialog_text(sim.screenshot()) is None  # the launcher
+    sim.launch_app("asker")
+    sim.wait_for_log("ASKING", timeout=10)
+    deadline = time.monotonic() + 10
+    while not (text := dialog_text(sim.screenshot())):
+        assert time.monotonic() < deadline, "no dialog"
+        time.sleep(0.1)
+    assert text == " ".join(ASK.split())
+    sim.keypress("esc")
 
 
 @pytest.mark.sd(fixtures=[])

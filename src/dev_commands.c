@@ -548,8 +548,8 @@ static void dev_xipstat(const char *arg) {
 }
 
 // `guest`: the flash chip as this boot found it and as it left it (now_sr;
-// 00,02 is unprotected), the guest slots' records and
-// the last guest failure.
+// 00,02 is unprotected), the guest slots' records (saves: the program keeps
+// files in its slot) and the last guest failure.
 static void dev_guest(void) {
     const flash_chip_status_t *f = flash_protect_boot_status();
     const flash_chip_status_t *now = flash_protect_last_status();
@@ -563,8 +563,9 @@ static void dev_guest(void) {
         const guest_record_t *r =
             (const guest_record_t *)(XIP_BASE + guest_record_offset(i));
         if (guest_record_valid(r))
-            printf("[DEV]   slot %d: valid=1 seq=%lu len=%lu path=%s\n", i,
-                   (unsigned long)r->seq, (unsigned long)r->image_len, r->path);
+            printf("[DEV]   slot %d: valid=1 seq=%lu len=%lu saves=%d path=%s\n",
+                   i, (unsigned long)r->seq, (unsigned long)r->image_len,
+                   guest_record_saves(r), r->path);
         else
             printf("[DEV]   slot %d: valid=0\n", i);
     }

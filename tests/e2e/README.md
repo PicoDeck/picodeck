@@ -190,6 +190,7 @@ tests/e2e/
 │                        apps/native_leaky, fixtures/native_pad_probe)
 ├── guest/               source + CMakeLists.txt of the UF2 guests in fixtures/uf2_guest/, which
 │                        test_uf2_guests_hw.py installs on a device (rebuild: see its CMakeLists.txt)
+├── dialog_text.py       reads ui_confirm's text from a screenshot (the UF2 hardware tests check the question)
 ├── elfgen.py            struct.pack ELF32 builder, valid or malformed, for the loader tests
 ├── fixtures/fonts/      golden PNGs
 ├── fixtures/native_pad_probe/  the gbc / c64 gamepad adapters (staged by test_gamepad.py)
