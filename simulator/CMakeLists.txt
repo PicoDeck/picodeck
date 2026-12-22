@@ -377,6 +377,7 @@ set(PICODECK_CORE_SOURCES
     ${PICODECK_ROOT}/src/os/app_stack.c
     ${PICODECK_ROOT}/src/os/native_loader.c
     ${PICODECK_ROOT}/src/os/elf_plan.c
+    ${PICODECK_ROOT}/src/os/uf2_plan.c
     ${PICODECK_ROOT}/src/os/fs_path.c
     ${PICODECK_ROOT}/src/os/open_session.c
     ${PICODECK_ROOT}/src/os/app_identity.c

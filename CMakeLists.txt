@@ -291,6 +291,7 @@ add_executable(picodeck
     src/os/app_stack.c
     src/os/native_loader.c
     src/os/elf_plan.c
+    src/os/uf2_plan.c
     src/os/fs_path.c
     src/os/open_session.c
     src/os/app_identity.c
