@@ -295,6 +295,9 @@ add_executable(picodeck
     src/os/guest_slot.c
     src/os/guest_token.c
     src/os/guest_boot.c
+    src/os/guest_write.c
+    src/os/guest_install.c
+    src/os/uf2_runner.c
     src/os/fs_path.c
     src/os/open_session.c
     src/os/app_identity.c

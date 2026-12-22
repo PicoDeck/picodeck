@@ -7,6 +7,7 @@
 typedef enum {
     APP_TYPE_LUA    = 0,  // main.lua present
     APP_TYPE_NATIVE = 1,  // main.elf present (PIE binary)
+    APP_TYPE_UF2    = 2,  // third-party firmware (uf2_runner.c)
 } app_type_t;
 
 // ── App discovery record ──────────────────────────────────────────────────────
@@ -31,7 +32,8 @@ typedef struct {
     uint32_t system_clock_khz;     // Optional overclock (0 = use system default)
     uint32_t min_psram_kb;         // Optional: largest contiguous PSRAM block the
                                    // app needs to start (0 = no check)
-    char main_file[64];            // the Lua file to run in `path`; "" means main.lua
+    char main_file[64];            // the file to run in `path`: a script's, or a
+                                   // UF2 in /pico2-apps; "" means main.lua / main.uf2
     bool is_script;                // a loose .lua file run by Run script
     void *icon;                    // pc_image_t*, loaded from icon.png/bmp, NULL if absent
 } app_entry_t;

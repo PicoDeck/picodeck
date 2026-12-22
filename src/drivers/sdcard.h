@@ -30,6 +30,9 @@ void sdcard_apply_clock(void);
 // Returns true if an SD card is currently mounted
 bool sdcard_is_mounted(void);
 
+// Returns true if the mounted card is exFAT, which some guest firmware cannot read
+bool sdcard_is_exfat(void);
+
 // Verify the card is responsive; if not, attempt full recovery (bus reset +
 // remount).  Call before critical multi-write operations (e.g. OTA update)
 // when the card may have gone unresponsive during long WiFi activity.
@@ -59,7 +62,8 @@ int      sdcard_fsize_handle(sdfile_t f);  // Returns -1 on error
 
 // Moves whenever something asks to write a path that may lie under /apps, through
 // any sdcard_* call, and at every sdcard_remount (USB mass storage writes sectors
-// past this layer and remounts when the host lets go).
+// past this layer and remounts when the host lets go). /pico2-apps, which the
+// launcher lists too, counts: its name holds "apps".
 uint32_t sdcard_apps_generation(void);
 bool     sdcard_fseek(sdfile_t f, uint32_t offset);
 uint32_t sdcard_ftell(sdfile_t f);

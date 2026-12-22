@@ -170,6 +170,8 @@ bool sdcard_is_mounted(void) {
     return s_mounted;
 }
 
+bool sdcard_is_exfat(void) { return s_mounted && s_fs.fs_type == FS_EXFAT; }
+
 bool sdcard_ensure_ready(void) {
     if (!s_mounted) return false;
 

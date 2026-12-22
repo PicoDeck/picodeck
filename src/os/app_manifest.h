@@ -60,6 +60,16 @@ bool app_manifest_script_entry(const char *script_path, app_entry_t *app);
 // Only the id (and the same refusals), for a caller with no room for an entry.
 bool app_manifest_script_id(const char *script_path, char id[80]);
 
+// uf2loader's folder of loose UF2 files, listed next to /apps.
+#define UF2_DIR "/pico2-apps"
+
+// The entry for the file `file` (a name, no path) of UF2_DIR: name <file>
+// without ".uf2", id "uf2.<name>" (sanitised as a script's; at most 76
+// characters, so a suffix can make it unique), path UF2_DIR, main_file the file
+// name, type UF2, category tools.  False when it is not a ".uf2" name (any
+// case), starts with '.', or does not fit main_file (63 characters).
+bool app_manifest_uf2_entry(const char *file, app_entry_t *app);
+
 // An app id safe to use as a path component (/data/<id>/...):
 // non-empty, shorter than app_entry_t.id, only [A-Za-z0-9._-], and neither
 // "." nor containing "..", and not ending in "." (FatFS strips it).

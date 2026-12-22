@@ -36,3 +36,7 @@ bool ota_prepare_update(const char *bin_path, const char **out_err);
 // Called from Lua bridge. Does not return on success.
 // Returns false with error message in out_err on failure.
 bool ota_trigger_update(const char *bin_path, const char **out_err);
+
+// The 4 KB (one flash sector) SRAM buffer that updates are programmed from,
+// word aligned, lent to the guest installer: neither returns once it writes.
+uint8_t *ota_staging_sector(void);

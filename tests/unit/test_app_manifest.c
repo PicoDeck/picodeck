@@ -469,6 +469,38 @@ static void test_script_entry(void) {
   CHECK(!app_manifest_script_entry(deep, &a));
 }
 
+static void test_uf2_entry(void) {
+  app_entry_t a;
+  memset(&a, 0xEE, sizeof a);
+  CHECK(app_manifest_uf2_entry("Rogue v1.3.UF2", &a));
+  CHECK_STR(a.name, "Rogue v1.3"); CHECK_STR(a.id, "uf2.rogue_v1.3");
+  CHECK_STR(a.path, "/pico2-apps"); CHECK_STR(a.main_file, "Rogue v1.3.UF2");
+  CHECK_STR(a.category, "tools"); CHECK_STR(a.version, ""); CHECK_STR(a.opens, "");
+  CHECK(a.type == APP_TYPE_UF2); CHECK(!a.is_script); CHECK(!a.has_http);
+  CHECK(a.icon == NULL); CHECK_EQ_INT(a.system_clock_khz, 0);
+
+  // Not a UF2, a dot-file (macOS leaves "._x.uf2"), or nothing but the extension.
+  CHECK(!app_manifest_uf2_entry("rogue.bin", &a));
+  CHECK(!app_manifest_uf2_entry("rogueuf2", &a));
+  CHECK(!app_manifest_uf2_entry("._rogue.uf2", &a));
+  CHECK(!app_manifest_uf2_entry(".uf2", &a));
+  CHECK(!app_manifest_uf2_entry("", &a));
+
+  CHECK(app_manifest_uf2_entry("caf\xc3\xa9.uf2", &a));
+  CHECK_STR(a.name, "caf\xc3\xa9"); CHECK_STR(a.id, "uf2.caf__");
+  CHECK(app_manifest_uf2_entry("a..uf2", &a)); CHECK_STR(a.id, "uf2.a_");
+
+  // main_file[64] is the limit; the id leaves room for a "-99" suffix.
+  char f[80];
+  memset(f, 'n', sizeof f);
+  strcpy(f + 59, ".uf2");
+  CHECK(app_manifest_uf2_entry(f, &a)); CHECK_EQ_INT(strlen(a.main_file), 63);
+  CHECK(app_manifest_id_valid(a.id)); CHECK(strlen(a.id) + 3 < sizeof a.id);
+  memset(f, 'n', sizeof f);
+  strcpy(f + 60, ".uf2");
+  CHECK(!app_manifest_uf2_entry(f, &a));
+}
+
 int main(void) {
   test_full_manifest();
   test_defaults();
@@ -490,6 +522,7 @@ int main(void) {
   test_opens_missing_or_malformed();
   test_real_manifests();
   test_script_entry();
+  test_uf2_entry();
   test_id_reserved();
   return check_report("test_app_manifest");
 }

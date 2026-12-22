@@ -194,6 +194,7 @@ static void test_apps_generation(void) {
                          CHECK(sdcard_apps_generation() != b); } while (0)
   MOVES(sdcard_mkdir("/apps/b"));
   MOVES(sdcard_mkdir("//APPS/c"));
+  MOVES(sdcard_mkdir("/pico2-apps"));  // the launcher's loose UF2 files
   sdfile_t w = NULL;
   MOVES(w = sdcard_fopen("/apps/b/main.lua", "w"));
   sdcard_fclose(w);

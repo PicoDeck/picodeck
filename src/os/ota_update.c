@@ -96,6 +96,12 @@ static void ota_show_status(const char *line1, const char *line2, uint16_t color
 // and the host unit tests).
 #include "ota_verify.h"
 
+// SRAM staging buffer: flash_range_program reads from this when the QMI bus is
+// locked to CS0 (flash), so the source must be in SRAM, not PSRAM.
+static _Alignas(4) uint8_t s_staging[FLASH_SECTOR_SIZE];
+
+uint8_t *ota_staging_sector(void) { return s_staging; }
+
 // ── SRAM-resident flash writer ──────────────────────────────────────────────
 // This function runs entirely from SRAM and NEVER calls back into flash.
 // Once flash writes begin, the old firmware's code is progressively
@@ -128,10 +134,7 @@ static void ota_show_status(const char *line1, const char *line2, uint16_t color
 static void __no_inline_not_in_flash_func(ota_write_and_reboot)(
     const uint8_t *fw_data, uint32_t fw_size) {
 
-    // SRAM staging buffer — flash_range_program reads from this during
-    // erase/program when the QMI bus is locked to CS0 (flash), so the
-    // source must be in SRAM, not PSRAM.
-    static uint8_t staging[FLASH_SECTOR_SIZE];
+    uint8_t *const staging = s_staging;
 
     // Point of no return: mask all interrupts for the entire write (see
     // header comment).  Never restored — we hard-reset at the end.
