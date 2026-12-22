@@ -86,10 +86,13 @@ On a real PicoCalc:
 |---|---|
 | Rogue | Plays. |
 | Frotz | Runs. It looks for its stories in `/Stories` on the card. |
-| NES (PicoCalc_NES v1.0) | Starts and reads a FAT32 card; no game was tried. It cannot read exFAT. |
+| MicroPython (1.27 preview) | Runs, over USB too, and its saved files are still there the next time. |
+| NES (PicoCalc_NES v1.0) | Starts and reads a FAT32 card; no game was tried. It looks for `.nes` files at the top of the card, and without one stops after three `[OK]` lines. It cannot read exFAT. |
 | PicoCalcTRS | Starts, and asks for files it needs. |
 | umac | Starts, and asks for a disk image. |
-| Fuzix v1.1 | Starts, and shows its text with USB unplugged. It needs its own disk partition on the card, which was not tried. |
+| Fuzix v1.1 | Starts. Its text goes to the screen with USB unplugged, and to the computer over USB otherwise. It needs its own disk partition on the card, which was not tried: without one it stops with `panic: no root`. |
+| Pico Shell (pshell) | Did not work: it hangs when it formats its storage. It does the same without PicoDeck on the PicoCalc used here. |
+| BareMSX | Did not work: the screen stays black. It does the same without PicoDeck on the PicoCalc used here. |
 
 Many programs need their own files on the card. A "file not found" message once a program is running comes from that program, not from PicoDeck: its own instructions say what to copy, and where.
 
@@ -97,5 +100,5 @@ Many programs need their own files on the card. A "file not found" message once 
 
 - **The screen stays blank with USB connected.** Some programs send their text to a computer over USB when one is connected. Fuzix looks for one for up to 5 seconds as it starts. Return to PicoDeck, unplug USB, start the program again and wait about 10 seconds.
 - **The program cannot read the card.** PicoDeck reads FAT32 and exFAT cards, but some programs read only FAT32. PicoDeck says so when it asks to run the program, if your card is exFAT. Back up the card and format it as FAT32.
-- **The screen stays blank without USB too, or the program hangs.** Return to PicoDeck as above. The program may need different hardware.
+- **The screen stays blank without USB too, or the program hangs.** Return to PicoDeck as above. The program may need different hardware, or have a fault of its own.
 - **PicoDeck comes back with `Cannot run UF2 program:`.** The reason is under it, and in `/system/error.log` as [`GUEST FAILED`](Crash-Logging-and-Watchdog.md#errorlog).
