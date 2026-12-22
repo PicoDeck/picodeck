@@ -26,7 +26,7 @@ sudo dnf install cmake curl unzip arm-none-eabi-gcc-cs arm-none-eabi-gcc-cs-c++ 
 
 **Debian/Ubuntu:** `sudo apt install cmake curl unzip gcc-arm-none-eabi libnewlib-arm-none-eabi libstdc++-arm-none-eabi-newlib`
 
-**macOS:** `brew install cmake curl && brew install --cask gcc-arm-embedded` (not built by CI).
+**macOS:** `brew install cmake curl && brew install --cask gcc-arm-embedded` (CI builds only the simulator on macOS).
 
 **Pico SDK (required for the firmware on all platforms; 2.2.0 is what release builds pin):**
 ```bash

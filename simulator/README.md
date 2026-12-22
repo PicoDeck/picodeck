@@ -41,7 +41,7 @@ sudo apt install cmake build-essential libsdl2-dev libsdl2-image-dev libcurl4-op
 
 **macOS:**
 ```bash
-brew install cmake sdl2 sdl2_image curl
+brew install cmake pkgconf sdl2 sdl2_image curl
 ```
 
 ### Build Commands
