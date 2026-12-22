@@ -225,7 +225,9 @@ int main(void) {
         if (!stdio_usb_connected())
             continue;
         reports++;
-        printf("GUEST start build=%c hold=0 nonce=%.8s\n", s_build[12], s_build + 20);
+        // By address: the compiler would build s_build[12] into the code, and the
+        // letter that the test writes into the file would never show.
+        printf("GUEST start build=%.1s hold=0 nonce=%.8s\n", s_build + 12, s_build + 20);
         printf("GUEST atrans base=0x%06lx size=0x%06lx\n", (unsigned long)base,
                (unsigned long)size);
         printf("GUEST bootram mode=%lu clkdiv=%lu\n", (unsigned long)mode,
