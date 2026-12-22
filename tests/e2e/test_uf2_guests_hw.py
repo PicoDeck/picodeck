@@ -463,10 +463,11 @@ def parse_entry(text: str) -> tuple[int, ...]:
 
 
 # As the boot ROM enters a program after a reset: interrupts on, none enabled
-# or pending.
+# and none pending but SIO_IRQ_FIFO (25): Core 1 sends a 0 when it starts
+# waiting in the ROM.
 # A guest built with an SDK before 2.2.0 never turns them on itself, and with
 # them off has no USB and hangs (MicroPython did, at its first save).
-CLEAN_ENTRY = (0, 0, 0, 0, 0, 0)
+CLEAN_ENTRY = (0, 0, 0, 1 << 25, 0, 0)
 
 
 def parse_report(text: str) -> dict:
