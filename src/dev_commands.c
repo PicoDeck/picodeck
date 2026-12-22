@@ -547,16 +547,18 @@ static void dev_xipstat(const char *arg) {
            (unsigned long)(clock_get_hz(clk_sys) / 1000u));
 }
 
-// `guest`: the flash chip as this boot found it, the guest slots' records and
+// `guest`: the flash chip as this boot found it and as it left it (now_sr;
+// 00,02 is unprotected), the guest slots' records and
 // the last guest failure.
 static void dev_guest(void) {
     const flash_chip_status_t *f = flash_protect_boot_status();
+    const flash_chip_status_t *now = flash_protect_last_status();
     uint32_t detail;
     guest_err_t err = guest_boot_last_error(&detail);
     printf("[DEV] Guest: jedec=%06lx supported=%d boot_sr=%02x,%02x,%02x "
-           "err=%d detail=0x%08lx %s\n",
+           "now_sr=%02x,%02x err=%d detail=0x%08lx %s\n",
            (unsigned long)f->jedec, flash_protect_supported(), f->sr1, f->sr2,
-           f->sr3, (int)err, (unsigned long)detail, guest_err_text(err));
+           f->sr3, now->sr1, now->sr2, (int)err, (unsigned long)detail, guest_err_text(err));
     for (int i = 0; i < GUEST_SLOT_COUNT; i++) {
         const guest_record_t *r =
             (const guest_record_t *)(XIP_BASE + guest_record_offset(i));

@@ -12,6 +12,7 @@
 #include "hardware/sync.h"
 #include "hardware/watchdog.h"
 #include "pico/bootrom.h"
+#include "pico/multicore.h"
 #include "pico/platform.h"
 
 // What rom_chain_image() asks for (pico/bootrom.h).
@@ -84,7 +85,18 @@ static _Noreturn void reboot_with(const uint32_t w[4]) {
         tight_loop_contents();
 }
 
+void guest_core1_stop(void) {
+    // Masked, so that no interrupt here meets a lock Core 1 took with it.  The
+    // reset itself takes none, and its wait for Core 1 needs no interrupt.
+    uint32_t irq = save_and_disable_interrupts();
+    multicore_reset_core1();
+    spin_locks_reset();
+    restore_interrupts(irq);
+}
+
 void guest_boot_request(int slot) {
+    if (slot < 0 || slot >= GUEST_SLOT_COUNT)
+        guest_boot_fail(GUEST_ERR_RECORD, (uint32_t)slot);
     uint32_t w[4];
     guest_token_encode_run(w, slot);
     reboot_with(w);

@@ -25,9 +25,13 @@ void flash_protect_boot(void);
 // As flash_protect_boot() found the chip, before it changed anything.
 const flash_chip_status_t *flash_protect_boot_status(void);
 
+// The chip as last read, after any protecting or releasing this boot.
+const flash_chip_status_t *flash_protect_last_status(void);
+
 // The chip is one that flash_protect_os() can protect.
 bool flash_protect_supported(void);
 
 // Protects or releases 0-4 MB, until power is lost.  True if the chip now
-// reads back exactly so.
+// reads back exactly so.  A release is tried twice: one that failed would have
+// the chip silently ignore the next update's writes.
 bool flash_protect_os(bool on);

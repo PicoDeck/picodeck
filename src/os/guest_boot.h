@@ -16,11 +16,22 @@
 // and returns only if that failed.
 void guest_boot_check(void);
 
-// Reboots into the guest in slot, which must have a valid record.
+// Resets Core 1 for good, from Core 0 with no spin lock held, and frees every
+// SDK spin lock: they are bytes in SRAM, so one that Core 1 held would stay
+// taken and hang Core 0 (its interrupts too: the keyboard's takes the timer's).
+// Only a reboot leads back.  Still unsafe afterwards: mutexes, which Core 1 may
+// hold for ever, and anything it may have left half-updated: umm_malloc, the
+// SD card and FatFS, stdio (printf), WiFi and the network, the players.
+void guest_core1_stop(void);
+
+// Reboots into the guest in slot; one that is out of range is reported as
+// guest_boot_fail(GUEST_ERR_RECORD) would.  Needs Core 1 running normally or
+// stopped by guest_core1_stop(), not reset any other way.
 _Noreturn void guest_boot_request(int slot);
 
-// Reboots into PicoDeck, which then shows err.  For the installer, once Core 1
-// is off: takes no lock, allocates nothing, leaves the SD card alone.
+// Reboots into PicoDeck, which then shows err.  For the installer, after
+// guest_core1_stop(): takes no mutex, allocates nothing and leaves the SD card
+// alone, but pausing the keyboard takes the timer's spin lock.
 _Noreturn void guest_boot_fail(guest_err_t err, uint32_t detail);
 
 // This boot's failure, once; then GUEST_ERR_NONE.

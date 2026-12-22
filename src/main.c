@@ -2292,7 +2292,8 @@ int main(void) {
   uint32_t scratch0 = watchdog_hw->scratch[0];
   bool wdt_reset = watchdog_caused_reboot();
   // A hang the running watchdog reset (watchdog_enable's mark still in
-  // scratch[4]; watchdog_reboot clears it): disarms the fast PSRAM.
+  // scratch[4]; watchdog_reboot clears it): disarms the fast PSRAM. So does a
+  // guest that died under its own SDK watchdog, which leaves the same mark.
   const bool hung_before = watchdog_enable_caused_reboot();
   (void)hung_before;
   int boot_attempt = 0;

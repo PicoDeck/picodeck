@@ -25,7 +25,7 @@
 // one up to 15 ms; a poll is 16 SCK periods, so this is tens of ms at least.
 #define BUSY_POLLS 100000
 
-static flash_chip_status_t s_boot;
+static flash_chip_status_t s_boot, s_last;
 
 // Everything from here to session() runs with XIP off: RAM or bootrom only,
 // and no constant tables or initialised arrays, which would sit in flash.
@@ -86,18 +86,23 @@ static void __no_inline_not_in_flash_func(session)(int sr1, flash_chip_status_t 
 
 void flash_protect_boot(void) {
     session(-1, &s_boot);
-    if (s_boot.sr1 & SR1_PROTECT)
+    s_last = s_boot;
+    if (flash_protect_supported() && (s_boot.sr1 & SR1_PROTECT))
         flash_protect_os(false);
 }
 
 const flash_chip_status_t *flash_protect_boot_status(void) { return &s_boot; }
 
+const flash_chip_status_t *flash_protect_last_status(void) { return &s_last; }
+
 bool flash_protect_supported(void) { return s_boot.jedec == FLASH_PROTECT_JEDEC; }
 
+static bool write_sr1(int sr1) {
+    session(sr1, &s_last);
+    return s_last.jedec == FLASH_PROTECT_JEDEC && s_last.sr1 == sr1 &&
+           (s_last.sr2 & (SR2_QE | SR2_CMP)) == SR2_QE;
+}
+
 bool flash_protect_os(bool on) {
-    flash_chip_status_t st;
-    int want = on ? (int)SR1_LOW_4MB : 0;
-    session(want, &st);
-    return st.jedec == FLASH_PROTECT_JEDEC && st.sr1 == want &&
-           (st.sr2 & (SR2_QE | SR2_CMP)) == SR2_QE;
+    return on ? write_sr1(SR1_LOW_4MB) : write_sr1(0) || write_sr1(0);
 }
