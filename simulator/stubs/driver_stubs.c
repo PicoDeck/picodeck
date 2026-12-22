@@ -1,5 +1,9 @@
 // driver_stubs.c - Stubs for PicoDeck driver functions
 #define _XOPEN_SOURCE 500  // for nftw()
+#ifdef __APPLE__
+// macOS's headers treat _XOPEN_SOURCE as strict POSIX and hide C99's snprintf.
+#define _DARWIN_C_SOURCE
+#endif
 #include <errno.h>
 #include <ftw.h>
 #include <stdint.h>
