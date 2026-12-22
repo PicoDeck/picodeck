@@ -20,6 +20,7 @@ local cfg = pc.json.decode(pc.fs.readFile("/data/" .. APP_ID .. "/servers.json")
 -- The simulator runs the servers on loopback; a hardware run names the
 -- host (net_servers.py --advertise).
 local HOST = cfg.host or "127.0.0.1"
+local HOLE_HOST = cfg.blackhole_host or HOST
 
 pc.display.clear(pc.display.BLACK)
 pc.display.drawText(10, 10, "net_fw: " .. tostring(cfg.case), pc.display.WHITE)
@@ -321,7 +322,7 @@ end)
 -- the timed-out connection's MG_EV_CLOSE.
 case_fw("http_connect_timeout", function()
     for round = 1, 3 do
-        local r = request("/ok", { conn = net.http.new(HOST, cfg.blackhole,
+        local r = request("/ok", { conn = net.http.new(HOLE_HOST, cfg.blackhole,
                                                        false, "bh"),
                                    connect_timeout = 1 })
         local t0 = now()
@@ -683,7 +684,7 @@ case_fw("pool_churn_then_fill", function()
 end)
 
 case_fw("tcp_connect_timeout", function()
-    local s = T.ok(pc.tcp.new(HOST, cfg.blackhole, false), "tcp.new")
+    local s = T.ok(pc.tcp.new(HOLE_HOST, cfg.blackhole, false), "tcp.new")
     s:setConnectTimeout(1)
     T.ok(s:connect(), "connect refused")
     local t0 = now()
@@ -796,7 +797,7 @@ case_fw("http_read_timeout_zero_is_off", function()
 end)
 
 case_fw("http_connect_timeout_fraction", function()
-    local conn = net.http.new(HOST, cfg.blackhole, false, "ct")
+    local conn = net.http.new(HOLE_HOST, cfg.blackhole, false, "ct")
     local t0 = now()
     local r = request("/ok", { conn = conn, connect_timeout = 0.5 })
     T.ok(wait(function() return r.closed end, 3000), "no connect timeout")
@@ -806,7 +807,7 @@ case_fw("http_connect_timeout_fraction", function()
 end)
 
 case_fw("http_connect_timeout_zero_is_off", function()
-    local conn = net.http.new(HOST, cfg.blackhole, false, "ct")
+    local conn = net.http.new(HOLE_HOST, cfg.blackhole, false, "ct")
     local r = request("/ok", { conn = conn, connect_timeout = 0 })
     wait(function() return r.closed end, 700)
     T.eq(r.closed, false, "failed although the timeout is off: " .. tostring(r.err))
@@ -848,7 +849,7 @@ end)
 
 -- A second connect() while one runs is refused.
 case_fw("tcp_connect_twice_refused", function()
-    local s = T.ok(pc.tcp.new(HOST, cfg.blackhole, false), "tcp.new")
+    local s = T.ok(pc.tcp.new(HOLE_HOST, cfg.blackhole, false), "tcp.new")
     T.ok(s:connect(), "first connect")
     local ok, err = s:connect()
     T.eq(ok, false, "second connect while connecting")
@@ -992,7 +993,7 @@ case_fw("tcp_writer_is_held_back", function()
 end)
 
 case_fw("tcp_connect_timeout_zero_is_off", function()
-    local s = T.ok(pc.tcp.new(HOST, cfg.blackhole, false), "tcp.new")
+    local s = T.ok(pc.tcp.new(HOLE_HOST, cfg.blackhole, false), "tcp.new")
     s:setConnectTimeout(0)
     T.ok(s:connect(), "connect")
     wait(function() return s:error() ~= nil end, 700)

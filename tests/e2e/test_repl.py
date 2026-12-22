@@ -199,12 +199,13 @@ def test_doc_readline_example(simulator, test_sd_card):
     stage_lua_app(test_sd_card, "repl_doc", doc_block("#### `picocalc.repl.readline()`"))
     simulator.launch_app("repl_doc")
     # Polled: the app presents once and then only on input, so that frame may
-    # already be up by the time a wait for the next one starts.
+    # already be up by the time a wait for the next one starts. The greeting is
+    # white on black: the launcher's header, still up at first, is neither, and
+    # the runner's cleared screen between the two is all black.
     deadline = time.time() + 5.0
-    while not any(band(simulator, 0, 8)) and time.time() < deadline:
+    while set(band(simulator, 0, 8)) != {0, 255}:
+        assert time.time() < deadline, "the greeting never appeared"
         time.sleep(0.05)
-    first = band(simulator, 0, 8)
-    assert any(first), "the greeting never appeared"
     bar = band(simulator, INPUT_ROW, 320)
     assert any(bar), "the input bar never appeared"
     type_keys(simulator, list("1+2") + ["enter"])

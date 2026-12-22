@@ -256,7 +256,7 @@ simulator-check: check-submodules
 		echo "       Install them:"; \
 		echo "         Fedora:  sudo dnf install SDL2-devel SDL2_image-devel libcurl-devel"; \
 		echo "         Ubuntu:  sudo apt install libsdl2-dev libsdl2-image-dev libcurl4-openssl-dev"; \
-		echo "         macOS:   brew install sdl2 sdl2_image curl"; \
+		echo "         macOS:   brew install pkgconf sdl2 sdl2_image curl"; \
 		echo ""; \
 		exit 1; \
 	fi

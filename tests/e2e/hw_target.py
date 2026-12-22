@@ -237,6 +237,21 @@ def port_holders(port: str) -> list:
     real = os.path.realpath(port)
     me = os.getpid()
     found = []
+    if sys.platform == "darwin":
+        # A port is two nodes there, /dev/cu.X and /dev/tty.X.
+        base, name = os.path.split(real)
+        kind, _, rest = name.partition(".")
+        paths = [real]
+        if rest and kind in ("cu", "tty"):
+            paths = [p for p in (f"{base}/cu.{rest}", f"{base}/tty.{rest}")
+                     if os.path.exists(p)]
+        r = subprocess.run(["lsof", "-nP", "-t", "--", *paths],
+                           capture_output=True, text=True)
+        for pid in sorted({int(p) for p in r.stdout.split()} - {me}):
+            cmd = subprocess.run(["ps", "-o", "command=", "-p", str(pid)],
+                                 capture_output=True, text=True).stdout.strip()
+            found.append((pid, cmd or "?"))
+        return found
     if not os.path.isdir("/proc"):
         return found
     for pid in os.listdir("/proc"):
@@ -271,6 +286,8 @@ def preflight_port(port: str):
     if os.path.isdir("/sys/class/tty"):
         if not os.path.exists(f"/sys/class/tty/{name}/device"):
             raise HwTargetError(f"{port} is not a serial tty ({real})")
+    elif sys.platform == "darwin" and not name.startswith(("cu.", "tty.")):
+        raise HwTargetError(f"{port} is not a serial tty ({real})")
     holders = port_holders(port)
     if holders:
         who = "; ".join(f"pid {p}: {c[:80]}" for p, c in holders)

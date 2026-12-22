@@ -184,7 +184,9 @@ pc.sys.log("FINISH_AFTER " .. tostring(fired_at and (fired_at - t0)))
 def test_failing_sound_callbacks_do_not_pile_up_during_sleep(simulator):
     """A looping fileplayer whose loop callback always raises fires ~100
     callbacks a second during one long sys.sleep; more than LUAI_MAXSTACK
-    (1000) of them must neither overflow the stack nor stop firing."""
+    (1000) of them must neither overflow the stack nor stop firing. The sleep
+    leaves room for a slow clock: callbacks run once per 10 ms service pass,
+    which takes ~12.5 ms on macOS, whose timers run late to save power."""
     code = """
 local pc = picocalc
 local n = 0
@@ -193,7 +195,7 @@ assert(fp:load(APP_DIR .. "/tick.wav"), "load tick.wav")
 fp:setLoopRange(0, 0)
 fp:setLoopCallback(function() n = n + 1; error("loop callback failed") end)
 fp:play()
-pc.sys.sleep(12500)
+pc.sys.sleep(16000)
 local m = n
 pc.sys.sleep(1000)
 fp:stop()
@@ -208,5 +210,5 @@ pc.sys.log("SOUND_CALLS " .. m .. " " .. (n - m))
     assert outcome.get("result") == "returned", outcome
     line = simulator.wait_for_log(r"^SOUND_CALLS ", timeout=5, since_seq=seq)
     total, last = (int(v) for v in line.split()[1:3])
-    assert total > 1000, f"only {total} loop callbacks in 12.5 s: {line}"
+    assert total > 1000, f"only {total} loop callbacks in 16 s: {line}"
     assert last > 0, f"loop callbacks stopped firing: {line}"

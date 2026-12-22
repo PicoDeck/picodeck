@@ -12,10 +12,11 @@
 // over, so a test waits for the key itself instead of guessing how long the
 // simulator takes to get to it.
 //
-// Build: cc -shared -fPIC -o shim.so sdl_key_hold_shim.c $(pkg-config --cflags sdl2) -ldl
+// Loaded by helpers.build_sdl_shim (LD_PRELOAD on Linux, DYLD_INSERT_LIBRARIES
+// on macOS: sdl_shim.h).
 #define _GNU_SOURCE
 #include <SDL2/SDL.h>
-#include <dlfcn.h>
+#include "sdl_shim.h"
 #include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -50,10 +51,10 @@ static void ack(const char *trigger, const char *what) {
     close(fd);
 }
 
-int SDL_PollEvent(SDL_Event *event) {
+int SHIM_FN(SDL_PollEvent)(SDL_Event *event) {
   static int (*real)(SDL_Event *);
   if (!real)
-    real = (int (*)(SDL_Event *))dlsym(RTLD_NEXT, "SDL_PollEvent");
+    real = SHIM_REAL(SDL_PollEvent);
   const char *trig = getenv("KEYHOLD_TRIGGER");
   if (trig && event) {
     long t = now_ms();
@@ -90,3 +91,4 @@ int SDL_PollEvent(SDL_Event *event) {
   }
   return real(event);
 }
+SHIM_INTERPOSE(SDL_PollEvent)

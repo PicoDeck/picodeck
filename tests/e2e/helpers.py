@@ -13,6 +13,8 @@ from __future__ import annotations
 import json
 import re
 import shutil
+import subprocess
+import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Iterable, Optional, Union
@@ -594,3 +596,34 @@ def write_mod(path: Path):
     header += sample * 31
     header += bytes([1, 127]) + bytes(128) + b"M.K."
     path.write_bytes(header + bytes(64 * 4 * 4))
+
+
+def build_sdl_shim(src: Path, out_dir: Path, monkeypatch) -> Path:
+    """Build an SDL shim (fixtures/*_shim.c) and have the next simulator load it:
+    LD_PRELOAD on Linux, DYLD_INSERT_LIBRARIES on macOS (fixtures/sdl_shim.h
+    says how each replaces SDL's functions). Skips when there is no compiler or
+    SDL header; fails when the shim does not compile: a toolchain that is
+    present but cannot build it is a bug in the shim, not a missing tool."""
+    cc = shutil.which("cc") or shutil.which("gcc")
+    if not cc or not shutil.which("pkg-config"):
+        pytest.skip("needs a C compiler and pkg-config")
+    flags = subprocess.run(["pkg-config", "--cflags", "sdl2"],
+                           capture_output=True, text=True)
+    if flags.returncode != 0:
+        pytest.skip("needs the SDL2 headers")
+    if sys.platform == "darwin":
+        # SDL's symbols resolve at load, from the simulator's own libSDL2.
+        so = out_dir / (src.stem + ".dylib")
+        cmd = [cc, "-dynamiclib", "-undefined", "dynamic_lookup"]
+        var = "DYLD_INSERT_LIBRARIES"
+    else:
+        so = out_dir / (src.stem + ".so")
+        cmd = [cc, "-shared", "-fPIC"]
+        var = "LD_PRELOAD"
+    r = subprocess.run([*cmd, "-o", str(so), str(src), *flags.stdout.split(),
+                        *([] if sys.platform == "darwin" else ["-ldl"])],
+                       capture_output=True, text=True)
+    if r.returncode != 0:
+        pytest.fail(f"the shim did not compile: {r.stderr[-300:]}")
+    monkeypatch.setenv(var, str(so))
+    return so

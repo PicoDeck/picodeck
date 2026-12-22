@@ -103,6 +103,7 @@ def stage(sim, servers, case: str):
         "http": servers["http"].port,
         "echo": servers["echo"].port,
         "blackhole": servers["blackhole"].port,
+        "blackhole_host": servers["blackhole"].host,
         "sink": servers["sink"].port if "sink" in servers else 0,
         "big_sum": _big_sum(),
         "case": case,

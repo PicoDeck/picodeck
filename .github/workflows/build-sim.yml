@@ -43,6 +43,46 @@ jobs:
           path: build_sim/picodeck_simulator
           retention-days: 7
 
+  # The same build on Apple silicon (macos-latest is arm64). A job of its own,
+  # not a matrix leg, so build-simulator keeps its check name.
+  build-simulator-macos:
+    runs-on: macos-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Install dependencies
+        # The macOS line of simulator/README.md.
+        run: brew install cmake pkgconf sdl2 sdl2_image curl
+
+      # build_sim is not cached here: its CMakeCache holds Homebrew's versioned
+      # Cellar paths, which go stale when the runner image updates a package.
+      - name: Cache the Lua tarball
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/picodeck/lua-5.4.7.tar.gz
+          key: lua-5.4.7-9fbf5e28
+
+      - name: Build simulator
+        run: make simulator
+
+      - name: Check that the binary is arm64 and starts
+        run: |
+          test "$(lipo -archs build_sim/picodeck_simulator)" = arm64
+          build_sim/picodeck_simulator --build-info
+
+      - name: Upload simulator binary
+        # Linked against Homebrew's SDL2, SDL2_image and curl.
+        uses: actions/upload-artifact@v4
+        with:
+          name: picodeck-simulator-macos-arm64
+          path: build_sim/picodeck_simulator
+          retention-days: 7
+
   # Firmware compile check on every push and PR, so a firmware-only build
   # break is caught before a release tag (release.yml was the only firmware
   # build before).

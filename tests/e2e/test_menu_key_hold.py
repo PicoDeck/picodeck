@@ -14,12 +14,12 @@ and fails when they are there but the shim does not compile.
 """
 
 import io
-import shutil
-import subprocess
 import time
 from pathlib import Path
 
 import pytest
+
+from helpers import build_sdl_shim
 
 SHIM = Path(__file__).parent / "fixtures" / "sdl_key_hold_shim.c"
 REGION = (60, 60, 260, 260)
@@ -29,23 +29,8 @@ pytestmark = [pytest.mark.timeout(120), pytest.mark.sd(fixtures=[], reserve=2)]
 
 @pytest.fixture
 def hold_shim(tmp_path, monkeypatch, request):
-    cc = shutil.which("cc") or shutil.which("gcc")
-    if not cc or not shutil.which("pkg-config"):
-        pytest.skip("needs a C compiler and pkg-config")
-    flags = subprocess.run(["pkg-config", "--cflags", "sdl2"],
-                           capture_output=True, text=True)
-    if flags.returncode != 0:
-        pytest.skip("needs the SDL2 headers")
-    so = tmp_path / "sdl_key_hold_shim.so"
-    r = subprocess.run([cc, "-shared", "-fPIC", "-o", str(so), str(SHIM),
-                        *flags.stdout.split(), "-ldl"],
-                       capture_output=True, text=True)
-    if r.returncode != 0:
-        # A toolchain that is present but cannot build the shim is a bug in
-        # the shim, not a missing tool: fail, so it cannot hide as a skip.
-        pytest.fail(f"the shim did not compile: {r.stderr[-300:]}")
+    build_sdl_shim(SHIM, tmp_path, monkeypatch)
     trigger = tmp_path / "hold_now"
-    monkeypatch.setenv("LD_PRELOAD", str(so))
     monkeypatch.setenv("KEYHOLD_TRIGGER", str(trigger))
     monkeypatch.setenv("KEYHOLD_MS", "2000")
     return trigger

@@ -12,7 +12,11 @@
 #include "../drivers/pio_psram.h"
 #include "perf.h"
 #include "hardware/gpio.h"
+#ifdef __APPLE__
+#include <malloc/malloc.h>  // no <malloc.h> or mallinfo on macOS
+#else
 #include <malloc.h>
+#endif
 #include <stdatomic.h>
 #include <strings.h>
 
@@ -225,7 +229,13 @@ static int l_sys_getMemInfo(lua_State *L) {
   size_t psram_total = lua_psram_alloc_total_size();
   size_t psram_used  = psram_total - psram_free;
 
+#ifdef __APPLE__
+  malloc_statistics_t ms;
+  malloc_zone_statistics(NULL, &ms);
+  struct { size_t fordblks, uordblks; } mi = {0, ms.size_in_use};
+#else
   struct mallinfo mi = mallinfo();
+#endif
 
   lua_createtable(L, 0, 14);
   lua_pushinteger(L, (lua_Integer)psram_free);
