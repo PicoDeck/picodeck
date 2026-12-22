@@ -82,7 +82,9 @@ static uf2_err_t load(job_t *job, uint32_t size, uint8_t *image, uint32_t cap,
 #ifndef PICODECK_SIMULATOR
 static bool confirm(job_t *job, const char *name) {
     snprintf(job->msg, sizeof(job->msg),
-             "Install and run %.60s?\n\n"
+             "Run %.60s?\n\n"
+             "PicoDeck will copy it into flash memory first. This is only "
+             "needed the first time.\n\n"
              "It runs outside PicoDeck and can read and change everything on "
              "the SD card.\n\n"
              "To come back: unplug USB, then turn the PicoCalc off and on (or "

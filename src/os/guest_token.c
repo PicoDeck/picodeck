@@ -12,13 +12,13 @@ const char *guest_err_text(guest_err_t err) {
     case GUEST_ERR_PROTECT:
         return "PicoDeck couldn't write-protect itself, so the program was not started.";
     case GUEST_ERR_RECORD:
-        return "The installed copy of this program is incomplete or damaged.";
+        return "The copy of this program in flash is incomplete or damaged.";
     case GUEST_ERR_START:
         return "The program did not start: the Pico's boot ROM refused it.";
     case GUEST_ERR_VERIFY:
-        return "Installing failed: the flash did not read back what was written.";
+        return "Copying failed: the flash did not read back what was written.";
     case GUEST_ERR_REFUSED:
-        return "Installing stopped: PicoDeck was about to write outside the program's part of flash.";
+        return "Copying stopped: PicoDeck was about to write outside the program's part of flash.";
     case GUEST_ERR_COUNT:
         break;
     }

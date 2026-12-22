@@ -167,8 +167,6 @@ static void test_read_file_walks_the_path_once(void) {
   umm_free(src);
 }
 
-// The launcher skips its rescan unless this moved: every way to change /apps
-// must move it, and a game saving under /data must not, or nothing is saved.
 // What a UF2 written here looks like to the guest records (guest_record_match).
 static void test_no_rtc_time(void) {
   reset();
@@ -181,6 +179,8 @@ static void test_no_rtc_time(void) {
   CHECK_EQ_U32((uint32_t)st.fdate << 16 | st.ftime, sdcard_no_rtc_time());
 }
 
+// The launcher skips its rescan unless this moved: every way to change /apps
+// must move it, and a game saving under /data must not, or nothing is saved.
 static void test_apps_generation(void) {
   reset();
   CHECK(sdcard_mkdir("/apps/a"));

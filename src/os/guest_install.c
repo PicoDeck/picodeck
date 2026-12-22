@@ -112,7 +112,7 @@ static void op_progress(void *ctx, uint32_t done, uint32_t total) {
     char text[8];
     snprintf(text, sizeof(text), "%d%%", pct);
     display_clear(COLOR_BLACK);
-    display_draw_text(8, 8, "Installing", COLOR_CYAN, COLOR_BLACK);
+    display_draw_text(8, 8, "Copying to flash memory", COLOR_CYAN, COLOR_BLACK);
     display_draw_text(8, 36, p->name, COLOR_WHITE, COLOR_BLACK);
     display_draw_text(8, 140, "Do not turn it off.", COLOR_YELLOW, COLOR_BLACK);
     display_fill_rect(40, 170, 240, 16, COLOR_DKGRAY);
@@ -158,10 +158,10 @@ const char *guest_install(const char *name, const char *path,
                           uint32_t image_crc) {
     // The PSRAM would stop answering at the first flash operation (above).
     if (flash_devinfo_get_cs_size(1) != FLASH_DEVINFO_SIZE_NONE)
-        return "This board tells its boot ROM about its PSRAM, so PicoDeck can't install programs.";
+        return "This board tells its boot ROM about its PSRAM, so PicoDeck can't run UF2 programs.";
     records_t *r = umm_malloc(sizeof(*r));
     if (!r)
-        return "Not enough free memory to install this program. Reboot and try again.";
+        return "Not enough free memory to copy this program. Reboot and try again.";
     for (int i = 0; i < GUEST_SLOT_COUNT; i++)
         r->recs[i] = *record(i);
     int slot = guest_slot_choose(r->recs, path);

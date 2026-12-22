@@ -2,7 +2,7 @@
 title: "Running UF2 Programs"
 ---
 
-PicoDeck can start other PicoCalc firmware from its launcher: the `.uf2` files you would otherwise flash in place of PicoDeck. PicoDeck stays installed, and comes back when the board restarts.
+PicoDeck can start other PicoCalc firmware from its launcher: the `.uf2` files you would otherwise flash in place of PicoDeck. PicoDeck stays in place, and comes back when the board restarts.
 
 Rogue has been run this way, and the PicoCalc NES emulator has been started. Other programs may work, but have not been tried.
 
@@ -19,11 +19,11 @@ The launcher lists 64 entries at most, apps and UF2 programs together.
 
 ## Start it
 
-The first time, PicoDeck checks the file and asks before it installs and runs it. Answer **Enter** for yes, **Esc** for no. Nothing has changed until you say yes.
+The first time, PicoDeck checks the file and asks before it runs it. Answer **Enter** for yes, **Esc** for no. Nothing has changed until you say yes. PicoDeck then copies the program into flash memory and starts it.
 
-A program that is already installed starts without being installed again. If its file has changed, PicoDeck asks and installs the new one.
+The copy is only needed the first time: after that, the program starts without a question. If its file has changed, PicoDeck asks and copies the new one.
 
-There is room for two installed programs. A third replaces the one installed longest ago. Nothing is lost by that: the file is still on the card, and PicoDeck installs it again when you next start it.
+Flash memory has room for two programs. A third replaces the one copied longest ago. Nothing is lost by that: the file is still on the card, and PicoDeck asks and copies it again when you next start it.
 
 ## Come back to PicoDeck
 
@@ -59,6 +59,6 @@ PicoDeck runs UF2 programs only on a board with a **W25Q128** flash chip, becaus
 
 ## If it does not work
 
-- **The program cannot read the card.** PicoDeck reads FAT32 and exFAT cards, but some programs read only FAT32. PicoDeck says so before installing if your card is exFAT. Back up the card and format it as FAT32.
+- **The program cannot read the card.** PicoDeck reads FAT32 and exFAT cards, but some programs read only FAT32. PicoDeck says so when it asks to run the program, if your card is exFAT. Back up the card and format it as FAT32.
 - **The screen stays black, or the program hangs.** Return to PicoDeck as above. The program may need different hardware.
 - **PicoDeck comes back with `Cannot run UF2 program:`.** The reason is under it, and in `/system/error.log` as [`GUEST FAILED`](Crash-Logging-and-Watchdog.md#errorlog).
