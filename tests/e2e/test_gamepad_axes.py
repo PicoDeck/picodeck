@@ -8,14 +8,12 @@ by tests/unit/test_pad_source.c and test_hid_pad.c; these check the whole path,
 on the simulator and on the device.
 """
 
-import shutil
-import subprocess
 import time
 from pathlib import Path
 
 import pytest
 
-from helpers import stage_lua_app
+from helpers import build_sdl_shim, stage_lua_app
 from test_bluetooth import PAD, _keys, _pair, bt, wait_status
 
 APP_ID = "com.test.axis_target"
@@ -245,23 +243,8 @@ SHIM = Path(__file__).parent / "fixtures" / "sdl_pad_axes_shim.c"
 
 @pytest.fixture
 def axes_shim(tmp_path, monkeypatch):
-    cc = shutil.which("cc") or shutil.which("gcc")
-    if not cc or not shutil.which("pkg-config"):
-        pytest.skip("needs a C compiler and pkg-config")
-    flags = subprocess.run(["pkg-config", "--cflags", "sdl2"],
-                           capture_output=True, text=True)
-    if flags.returncode != 0:
-        pytest.skip("needs the SDL2 headers")
-    so = tmp_path / "sdl_pad_axes_shim.so"
-    r = subprocess.run([cc, "-shared", "-fPIC", "-o", str(so), str(SHIM),
-                        *flags.stdout.split(), "-ldl"],
-                       capture_output=True, text=True)
-    if r.returncode != 0:
-        # A toolchain that is present but cannot build the shim is a bug in
-        # the shim, not a missing tool: fail, so it cannot hide as a skip.
-        pytest.fail(f"the shim did not compile: {r.stderr[-300:]}")
+    build_sdl_shim(SHIM, tmp_path, monkeypatch)
     values = tmp_path / "axes"
-    monkeypatch.setenv("LD_PRELOAD", str(so))
     monkeypatch.setenv("PADAXES_FILE", str(values))
     return values
 
