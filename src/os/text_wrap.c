@@ -60,3 +60,29 @@ int text_wrap_next_row(const char *text, int text_len, int pos, int max_cols) {
     if (remaining <= max_cols) return -1;
     return pos + text_wrap_find_break(text + pos, remaining, max_cols);
 }
+
+const char *dlg_next_line(const char *msg, int cols, int *len) {
+    int avail = 0;
+    while (avail <= cols && msg[avail] && msg[avail] != '\n') avail++;
+    int take = avail;
+    if (avail > cols) {
+        take = cols;
+        for (int k = take - 1; k > 0; k--) {
+            if (msg[k] == ' ' || msg[k] == '/') { take = k; break; }
+        }
+    }
+    *len = take;
+    msg += take;
+    if (*msg == ' ' || *msg == '\n') msg++;  // not shown on the next line
+    return msg;
+}
+
+int dlg_count_lines(const char *msg, int cols, int max_lines) {
+    int lines = 0;
+    while (*msg && lines < max_lines) {
+        int len;
+        msg = dlg_next_line(msg, cols, &len);
+        lines++;
+    }
+    return lines;
+}

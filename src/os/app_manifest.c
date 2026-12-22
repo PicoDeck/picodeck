@@ -275,6 +275,14 @@ static void copy_str(char *dst, size_t n, const char *src) {
     snprintf(dst, n, "%s", src ? src : "");
 }
 
+// A name is shown on one line, or in front of a question's text, which newlines
+// in it would push off the screen.
+static void clean_name(char *s) {
+    for (; *s; s++)
+        if ((unsigned char)*s < 0x20 || *s == 0x7f)
+            *s = ' ';
+}
+
 // The clocks launcher_apply_clock has been validated at (VREG step, PLL
 // solution, QMI/PIO PSRAM and LCD timing), plus 0 = the OS default.
 bool app_manifest_clock_valid(uint32_t khz) {
@@ -302,6 +310,7 @@ void app_manifest_parse(const char *json, size_t len, const char *dir_name,
         app->id[sizeof(app->id) - 2] = '.';
     if (!json || !json_get_string(json, end, "name", app->name, sizeof(app->name)))
         copy_str(app->name, sizeof(app->name), dir_name);
+    clean_name(app->name);
     if (!json || !json_get_string(json, end, "description", app->description,
                                   sizeof(app->description)))
         app->description[0] = '\0';
@@ -344,6 +353,7 @@ void app_manifest_defaults(const char *dir_name, app_entry_t *app) {
     app->requirements[0] = '\0';
     app->opens[0] = '\0';
     copy_str(app->name, sizeof(app->name), dir_name);
+    clean_name(app->name);
     app->description[0] = '\0';
     copy_str(app->version, sizeof(app->version), "?");
     app->category[0] = '\0';
@@ -432,6 +442,7 @@ bool app_manifest_uf2_entry(const char *file, app_entry_t *app) {
     memset(app, 0, sizeof(*app));
     prefixed_id("uf2.", file, len - 4, app->id);
     memcpy(app->name, file, len - 4);
+    clean_name(app->name);
     memcpy(app->main_file, file, len + 1);
     copy_str(app->path, sizeof(app->path), UF2_DIR);
     copy_str(app->category, sizeof(app->category), "tools");

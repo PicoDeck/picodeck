@@ -5,6 +5,7 @@
 #include "launcher.h"
 #include "os.h"
 #include "uf2_plan.h"
+#include "uf2_question.h"
 #include "../drivers/display.h"
 #include "../drivers/sdcard.h"
 #include "umm_malloc.h"
@@ -28,7 +29,7 @@ typedef struct {
     uf2_plan_t plan;
     char path[200];
     int maybe_slot;  // may hold this image already (GUEST_MATCH_IMAGE), or -1
-    char msg[480];
+    char msg[UF2_QUESTION_MAX];
     uint8_t chunk[READ_CHUNK];
 } job_t;
 
@@ -81,17 +82,7 @@ static uf2_err_t load(job_t *job, uint32_t size, uint8_t *image, uint32_t cap,
 
 #ifndef PICODECK_SIMULATOR
 static bool confirm(job_t *job, const char *name) {
-    snprintf(job->msg, sizeof(job->msg),
-             "Run %.60s?\n\n"
-             "PicoDeck will copy it into flash memory first. This is only "
-             "needed the first time.\n\n"
-             "It runs outside PicoDeck and can read and change everything on "
-             "the SD card.\n\n"
-             "To come back: unplug USB, then turn the PicoCalc off and on (or "
-             "press reset).%s",
-             name,
-             sdcard_is_exfat() ? "\n\nThis card is exFAT. Some programs only "
-                                 "read FAT32 cards." : "");
+    uf2_question(job->msg, name, sdcard_is_exfat());
     return ui_confirm(job->msg);
 }
 #endif

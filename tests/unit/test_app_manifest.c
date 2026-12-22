@@ -469,6 +469,24 @@ static void test_script_entry(void) {
   CHECK(!app_manifest_script_entry(deep, &a));
 }
 
+// The name is one line everywhere it is shown: newlines in it pushed the
+// warning out of the question asked before a UF2 program runs.
+static void test_name_control_chars(void) {
+  app_entry_t a = parse("{\"name\": \"Ready.\\n\\n\\r\\t\\b\\f\\u001b\\u007fGo\"}");
+  CHECK_STR(a.name, "Ready.        Go");
+  a = parse("{\"name\": \"a\n\x01\x7f" "b\"}");  // raw bytes, not escapes
+  CHECK_STR(a.name, "a   b");
+  a = parse("{\"name\": \"caf\xc3\xa9\", \"description\": \"x\\ny\"}");
+  CHECK_STR(a.name, "caf\xc3\xa9"); CHECK_STR(a.description, "x\ny");
+
+  // Named after a directory or a file: FAT forbids these, a crafted card or
+  // the simulator's file system does not.
+  app_manifest_parse("{}", 2, "d\ne", &a); CHECK_STR(a.name, "d e");
+  app_manifest_defaults("d\ne", &a); CHECK_STR(a.name, "d e");
+  CHECK(app_manifest_uf2_entry("x\n\ny.uf2", &a));
+  CHECK_STR(a.name, "x  y"); CHECK_STR(a.main_file, "x\n\ny.uf2");
+}
+
 static void test_uf2_entry(void) {
   app_entry_t a;
   memset(&a, 0xEE, sizeof a);
@@ -522,6 +540,7 @@ int main(void) {
   test_opens_missing_or_malformed();
   test_real_manifests();
   test_script_entry();
+  test_name_control_chars();
   test_uf2_entry();
   test_id_reserved();
   return check_report("test_app_manifest");

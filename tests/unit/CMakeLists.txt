@@ -144,6 +144,8 @@ picodeck_unit_test(test_qmi_psram_clkdiv INCLUDES ${SRC}/drivers)
 picodeck_unit_test(test_ssh_blob SOURCES ${SRC}/os/ssh_blob.c)
 picodeck_unit_test(test_zip_name SOURCES ${SRC}/os/zip_name.c)
 picodeck_unit_test(test_text_wrap SOURCES ${SRC}/os/text_wrap.c)
+# The question before a UF2 program runs, through the dialog's own wrap.
+picodeck_unit_test(test_uf2_question SOURCES ${SRC}/os/uf2_question.c ${SRC}/os/text_wrap.c)
 # The OS FPS counter's counting rules (Show FPS; os_overlay.c draws it).
 picodeck_unit_test(test_fps_counter SOURCES ${SRC}/os/fps_counter.c)
 picodeck_unit_test(test_module_path SOURCES ${SRC}/os/module_path.c ${SRC}/os/fs_path.c)
