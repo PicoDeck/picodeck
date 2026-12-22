@@ -10,7 +10,7 @@ Rogue has been run this way, and the PicoCalc NES emulator has been started. Oth
 
 ## Add a program
 
-Put the file in either place, then find it on the launcher's **Tools** tab, marked **UF2**:
+Put the file in either place, then find it in the launcher, marked **UF2**. It is on the **Tools** tab, unless its `app.json` names another category:
 
 - `/pico2-apps/<name>.uf2`: listed under its file name. This is the folder [uf2loader](https://github.com/pelrun/uf2loader) uses, so a card set up for it works as it is. Only the top level is read, not folders inside it.
 - `/apps/<dir>/main.uf2`: an app folder, which can also have an [`app.json`](App-Json-Reference.md) with a name and category, and an icon. A `main.elf` or `main.lua` in the same folder is started instead.

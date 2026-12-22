@@ -14,7 +14,7 @@ that was installed there has to be installed again, and the test guest stays
 in it (nothing removes an installed guest). A reset in the middle of an
 install, the reset button and power need hands: they are not here.
 
-test_the_checker_accepts_all_three runs without a device.
+test_the_checker_accepts_them runs without a device.
 """
 
 from __future__ import annotations
@@ -23,6 +23,7 @@ import glob
 import io
 import json
 import re
+import secrets
 import struct
 import subprocess
 import sys
@@ -93,8 +94,14 @@ def unbootable() -> bytes:
     returns BOOTROM_ERROR_NOT_PERMITTED (pico-bootrom-rp2350, A2 to A4:
     s_varm_crit_ram_trash_verify_block, "Block needs hashing, but no hash
     type"; s_varm_crit_ram_trash_verify_and_launch_image, "can't launch
-    unverified image")."""
+    unverified image").
+
+    Its last 16 bytes, which nothing reads or runs, differ every time: the
+    same image again would start without the question. They are lower-case hex
+    digits, since those can form no block marker, no flash-writer lookup and
+    no load into r0, whatever the draw."""
     img = bytearray(uf2gen.image(code=_RESET_CODE))
+    img[-16:] = secrets.token_hex(8).encode()
     block = struct.pack("<7I", 0xFFFFDED3, 0x10210142,
                         0x0000024B, 0,   # HASH_VALUE, 2 words: this and one of hash
                         0x000003FF, 0,   # LAST after 3 words; the only block
@@ -103,12 +110,13 @@ def unbootable() -> bytes:
     return uf2gen.uf2(bytes(img))
 
 
-def test_the_checker_accepts_all_three(tmp_path):
+def test_the_checker_accepts_them(tmp_path):
     """PicoDeck's own check, on the host: a refusal here would mean that none
     of the tests below reaches the flash chip or the bootrom."""
     files = {"a.uf2": guest("A"), "b.uf2": guest("B"),
              "hold.uf2": (FIXTURES / "guest_hold.uf2").read_bytes(),
-             "unbootable.uf2": unbootable()}
+             "unbootable.uf2": unbootable(), "unbootable2.uf2": unbootable()}
+    assert files["unbootable.uf2"] != files["unbootable2.uf2"]
     assert len(files["a.uf2"]) == len(files["b.uf2"])
     for name, data in files.items():
         (tmp_path / name).write_bytes(data)
@@ -135,11 +143,13 @@ def needs(*steps):
 def _tidy(request):
     yield
     t = getattr(request.config, "_picodeck_hw", None)
-    if t is not None:
+    if t is None:
+        return
+    for path in (f"/apps/.test/{NAME}", f"/data/{HEALTH_ID}"):
         try:
-            t.delete_file(f"/apps/.test/{NAME}")
-        except HwTargetError as e:
-            print(f"could not remove the staged guest: {e}")
+            t.delete_file(path)
+        except (HwTargetError, OSError) as e:
+            print(f"could not remove {path}: {e}")
 
 
 def guest_info(target) -> dict:
@@ -284,6 +294,7 @@ def wait_for_picodeck(target):
         "the PicoCalc off and on.")
 
 
+HEALTH_ID = "com.test.uf2_health"
 HEALTH_APP = """
 local T = picocalc.sys.loadlib("picotest")
 T.case("sd_and_heap", function()
@@ -308,7 +319,7 @@ def assert_healthy(target, crashlog: str):
     text = "\n".join(target.pm.do_command_hardware("psram", target.port, 20.0, idle=6.0))
     assert "integrity OK" in text, text
     if not getattr(S, "health_pushed", False):
-        target.stage_lua_app("uf2_health", HEALTH_APP, id="com.test.uf2_health")
+        target.stage_lua_app("uf2_health", HEALTH_APP, id=HEALTH_ID)
         S.health_pushed = True
     run = target.run_lua_app("uf2_health", timeout=30)
     run.assert_clean_exit()
@@ -356,7 +367,7 @@ def test_1_a_guest_the_bootrom_refuses(target):
     new = (now[len(log):] if now.startswith(log) else now).decode(errors="replace")
     assert "GUEST FAILED" in new and "boot ROM refused it" in new, new
     for s in before["slots"]:
-        if s and s not in info["slots"]:
+        if s and s["path"] != FILE and s not in info["slots"]:
             print(f"NOTE: slot {s['slot']} held {s['path']}: install it again")
     assert_healthy(target, S.crashlog)
     S.done.add("refused")
@@ -452,8 +463,13 @@ def test_5_decline(target):
     wait_for_dialog(target)
     answer(target, "esc")
     target._start_monitor()
-    target.ensure_launcher()
-    assert target.status()["uptime_ms"] > uptime, "it rebooted"
+    # Only look: ensure_launcher() would send `exit`, which the question takes
+    # for a No, and so close it in place of the Esc.
+    deadline = time.monotonic() + 3
+    while (st := target.status())["app"] != "launcher":
+        assert time.monotonic() < deadline, f"Esc did not close the question: {st}"
+        time.sleep(0.2)
+    assert st["uptime_ms"] > uptime, "it rebooted"
     assert guest_info(target) == before
     assert error_log(target) == log, "declining is not an error"
 

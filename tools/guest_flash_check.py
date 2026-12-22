@@ -6,7 +6,8 @@
     python3 tools/guest_flash_check.py after.bin --compare before.bin
 
 Reads the region with `picotool save` into the file, prints its SHA-256 and,
-with --compare, every 4 KB sector that differs (exit status 1 if any does).
+with --compare, every 4 KB sector that differs.  Exit status: 0 the same (or
+nothing to compare), 1 a sector differs, 2 an error, so nothing is known.
 The Pico must be in BOOTSEL mode: `reboot-flash` on PicoDeck's console, or hold
 BOOTSEL while it resets.  Let PicoDeck boot once after a guest first.
 `picotool reboot` starts PicoDeck again afterwards.
@@ -26,28 +27,35 @@ SIZE = 0x400000
 SECTOR = 4096
 
 
+def fail(why: str):
+    print(why, file=sys.stderr)
+    sys.exit(2)
+
+
 def read_region(out: Path):
     if out.exists():
-        sys.exit(f"{out} exists: give another name, it may be your only 'before'")
+        fail(f"{out} exists: give another name, it may be your only 'before'")
     if out.suffix != ".bin":
-        sys.exit(f"{out}: the name must end in .bin")
+        fail(f"{out}: the name must end in .bin")
     cmd = ["picotool", "save", "-r", f"{BASE:x}", f"{BASE + SIZE:x}", str(out)]
     print("+", " ".join(cmd), flush=True)
     try:
         code = subprocess.run(cmd).returncode
     except FileNotFoundError:
-        sys.exit("picotool is not installed")
+        fail("picotool is not installed")
+    except OSError as e:
+        fail(f"picotool: {e}")
     if code != 0 or not out.exists():
-        sys.exit("picotool could not read the flash. Is the Pico in BOOTSEL mode?")
+        fail("picotool could not read the flash. Is the Pico in BOOTSEL mode?")
 
 
 def load(path: Path) -> bytes:
     try:
         data = path.read_bytes()
     except OSError as e:
-        sys.exit(str(e))
+        fail(str(e))
     if len(data) != SIZE:
-        sys.exit(f"{path}: {len(data)} bytes, not {SIZE}")
+        fail(f"{path}: {len(data)} bytes, not {SIZE}")
     return data
 
 
