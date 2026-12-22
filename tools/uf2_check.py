@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Run PicoDeck's UF2 validation (src/os/uf2_plan.c) over a folder of UF2s.
+"""Run PicoDeck's UF2 validation (src/os/uf2_plan.c) and its patcher for
+programs that save to flash (src/os/uf2_patch.c) over a folder of UF2s.
 
     python3 tools/uf2_check.py <folder or file.uf2>...
 
@@ -16,6 +17,7 @@ from pathlib import Path
 SRC = Path(__file__).resolve().parent.parent / "src" / "os"
 
 DRIVER = r"""
+#include "uf2_patch.h"
 #include "uf2_plan.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -62,10 +64,11 @@ int main(int argc, char **argv) {
             uf2_program_name(rd, NULL, name, sizeof(name));
             writers = uf2_scan_flash_writers(image, plan->image_len);
             if (writers)
-                err = UF2_ERR_SAVES_TO_FLASH;
+                err = uf2_patch_flash_writers(image, plan->image_len, 0x400000);
         }
         if (err == UF2_OK)
-            printf("%-44s ACCEPT  %u KB, name \"%s\"\n", base,
+            printf("%-44s %s  %u KB, name \"%s\"\n", base,
+                   writers ? "PATCH " : "ACCEPT",
                    (unsigned)(plan->image_len / 1024), name);
         else if (writers)
             printf("%-44s REFUSE  %s [%s%s%s]\n", base, uf2_err_text(err),
@@ -97,7 +100,8 @@ def main(argv):
         driver.write_text(DRIVER)
         exe = Path(tmp) / "uf2_check"
         subprocess.run([os.environ.get("CC", "cc"), "-O2", "-Wall", "-I", SRC,
-                        driver, SRC / "uf2_plan.c", "-o", exe], check=True)
+                        driver, SRC / "uf2_plan.c", SRC / "uf2_patch.c",
+                        "-o", exe], check=True)
         subprocess.run([exe, *files], check=True)
 
 

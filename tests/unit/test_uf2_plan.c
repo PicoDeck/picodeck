@@ -598,7 +598,9 @@ static void test_scan(void) {
 static void test_texts(void) {
   CHECK_STR(uf2_err_text(UF2_ERR_SAVES_TO_FLASH),
             "This program saves to flash, which PicoDeck can't run yet.");
-  for (int e = UF2_OK; e <= UF2_ERR_SAVES_TO_FLASH; e++) {
+  CHECK_STR(uf2_err_text(UF2_ERR_WRITER_UNKNOWN),
+            "PicoDeck doesn't recognise how this program saves to flash.");
+  for (int e = UF2_OK; e <= UF2_ERR_WRITER_UNKNOWN; e++) {
     const char *t = uf2_err_text((uf2_err_t)e);
     CHECK(strlen(t) > 0 && strlen(t) <= 100);
     for (int o = UF2_OK; o < e; o++)

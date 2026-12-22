@@ -292,6 +292,7 @@ add_executable(picodeck
     src/os/native_loader.c
     src/os/elf_plan.c
     src/os/uf2_plan.c
+    src/os/uf2_patch.c
     src/os/guest_slot.c
     src/os/guest_token.c
     src/os/guest_boot.c

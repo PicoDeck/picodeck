@@ -442,6 +442,8 @@ const char *uf2_err_text(uf2_err_t err) {
     case UF2_ERR_PICODECK:      return "This is PicoDeck itself. Update it from the App Store instead.";
     case UF2_ERR_SAVES_TO_FLASH:
         return "This program saves to flash, which PicoDeck can't run yet.";
+    case UF2_ERR_WRITER_UNKNOWN:
+        return "PicoDeck doesn't recognise how this program saves to flash.";
     }
     return "PicoDeck can't run this file.";
 }
