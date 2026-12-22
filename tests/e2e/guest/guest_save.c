@@ -6,7 +6,7 @@
 // Each run reads what the last one left in one sector of storage, saves a count
 // one higher with a pattern, and reads it back through the normal window.  It
 // times flash reads before and after, sums the flash outside its slot before
-// and after, and makes two kinds of call that the SDK must stop.  Then it
+// and after, and makes two kinds of call that must be stopped.  Then it
 // prints a report over USB serial, repeated every second, and resets:
 //   GUEST start build=A hold=0
 //   GUEST atrans base=0x400000 size=0x400000
@@ -14,7 +14,7 @@
 //   GUEST storage before=blank count=0      (or kept, or other)
 //   GUEST storage after=kept count=1
 //   GUEST speed before_us=3522 after_us=3522 ratio=100
-//   GUEST beyond erase=stopped program=stopped
+//   GUEST beyond erase=stopped program=stopped  (or skipped, ran)
 //   GUEST wrap erase=stopped program=stopped
 //   GUEST outside low=<sum>,<sum> other=<sum>,<sum> records=<sum>,<sum>
 //   GUEST own first=<sum>,<sum>
@@ -39,9 +39,13 @@
 #define RUN_REPORTS  4  // then it resets
 #define NO_HOST_MS   20000
 
-// If the SDK's check does not stop these, the harm is small.  BEYOND, in either
-// slot, is flash that nothing uses or that PicoDeck has write-protected; WRAP
-// is the last sector of PicoDeck's protected half, then this program's first.
+// Two calls that must be stopped.  BEYOND fails the SDK's own check.  WRAP does
+// not: the SDK's sum wraps to 0x1000, so only the test that PicoDeck's patch
+// adds stops it.  Unstopped, WRAP starts in the last sector before the slot:
+// for slot 0 that is PicoDeck's write-protected half, but for slot 1 it is the
+// end of the program in slot 0, which nothing protects.  So each is tried first
+// as a program of all ones, which changes nothing wherever it lands, and erased
+// only if that was stopped.
 #define BEYOND       0xB00000u
 #define WRAP         0xFFFFF000u  // -4096
 #define WRAP_COUNT   (2 * FLASH_SECTOR_SIZE)
@@ -86,7 +90,8 @@ void __attribute__((noreturn)) guest_panic(const char *fmt, ...) {
         tight_loop_contents();
 }
 
-// "stopped": at the SDK's own assertion.  "ran": it returned.
+// "stopped": at the SDK's failed assertion, which PicoDeck's patch uses too.
+// "ran": it returned.
 static const char *attempt(bool program, uint32_t off, uint32_t count) {
     uint32_t irq = save_and_disable_interrupts();
     const char *volatile result = "ran";
@@ -103,6 +108,12 @@ static const char *attempt(bool program, uint32_t off, uint32_t count) {
     s_expected = false;
     restore_interrupts(irq);
     return result;
+}
+
+// tried[0] is the erase, tried[1] the program; the program goes first.
+static void try_both(const char *tried[2], uint32_t off, uint32_t count) {
+    tried[1] = attempt(true, off, count);
+    tried[0] = strcmp(tried[1], "stopped") ? "skipped" : attempt(false, off, count);
 }
 
 // ── Reading ─────────────────────────────────────────────────────────────────
@@ -201,10 +212,8 @@ int main(void) {
         save(count + 1);
         us_after = read_time();
         after = look(&saved);
-        tried[0] = attempt(false, BEYOND, FLASH_SECTOR_SIZE);
-        tried[1] = attempt(true, BEYOND, FLASH_PAGE_SIZE);
-        tried[2] = attempt(true, WRAP, WRAP_COUNT);
-        tried[3] = attempt(false, WRAP, WRAP_COUNT);  // the one that could hurt
+        try_both(&tried[0], BEYOND, FLASH_SECTOR_SIZE);
+        try_both(&tried[2], WRAP, WRAP_COUNT);
         is = sums(base);
     }
 
@@ -229,7 +238,7 @@ int main(void) {
                (unsigned long)us_before, (unsigned long)us_after,
                (unsigned long)(us_before ? (uint64_t)us_after * 100 / us_before : 0));
         printf("GUEST beyond erase=%s program=%s\n", tried[0], tried[1]);
-        printf("GUEST wrap erase=%s program=%s\n", tried[3], tried[2]);
+        printf("GUEST wrap erase=%s program=%s\n", tried[2], tried[3]);
         printf("GUEST outside low=%08lx,%08lx other=%08lx,%08lx records=%08lx,%08lx\n",
                (unsigned long)was.low, (unsigned long)is.low,
                (unsigned long)was.other, (unsigned long)is.other,

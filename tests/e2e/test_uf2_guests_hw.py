@@ -206,10 +206,11 @@ def guest_info(target) -> dict:
         raise HwTargetError(f"no complete `guest` reply: {text}")
     parsed = []
     for i in (0, 1):
-        s = re.match(r"valid=1 seq=(\d+) len=(\d+) saves=([01]) path=(.*)", slots[i])
+        s = re.match(r"valid=1 seq=(\d+) len=(\d+) saves=([01]) patch=(\d+) path=(.*)", slots[i])
         assert s or slots[i].startswith("valid=0"), text
         parsed.append(s and {"slot": i, "seq": int(s[1]), "len": int(s[2]),
-                             "saves": s[3] == "1", "path": s[4].strip()})
+                             "saves": s[3] == "1", "patch": int(s[4]),
+                             "path": s[5].strip()})
     return {"jedec": m[1], "supported": m[2] == "1", "boot_sr1": int(m[3], 16),
             "now_sr": m[4], "err": int(m[5]), "detail": m[6], "slots": parsed}
 
@@ -324,17 +325,97 @@ def wait_for_dialog(target, timeout: float = 60.0) -> float:
     raise TimeoutError(f"no install question within {timeout:g} s (last: {last})")
 
 
-def question(target, timeout: float = 60.0) -> tuple[str, float]:
-    """Waits for it; (its text as the screen shows it, when it appeared)."""
-    shown = wait_for_dialog(target, timeout)
-    text = dialog_text(target.screenshot())
-    print(f"\nasked: {text}")
-    return text, shown
-
-
 def answer(target, key: str) -> float:
     target.keypress(key)
     return time.monotonic()
+
+
+def question(target, check, timeout: float = 60.0) -> tuple[str, float]:
+    """Waits for it and calls check(text); (its text as the screen shows it,
+    when it appeared). If anything fails the answer is Esc, so that it is not
+    left open for the next key."""
+    shown = wait_for_dialog(target, timeout)
+    try:
+        text = dialog_text(target.screenshot())
+        print(f"\nasked: {text}")
+        check(text)
+    except BaseException:
+        answer(target, "esc")
+        raise
+    return text, shown
+
+
+KEEPS = "The program keeps its saved files in flash memory, not on the SD card."
+ERASES_OWN = "This erases its saved files."
+
+
+def replaces(name: str) -> str:
+    return f"This replaces {name}, and its saved files will be erased."
+
+
+def check_harmless(text: str | None):
+    """A yes erases no saved files but those of these tests' own programs:
+    the one started, which is always ours, or another that it names."""
+    assert text and text.startswith("Run ") and "(or press reset)" in text, (
+        f"the question could not be read: {text!r}")
+    rest = text
+    for known in (ERASES_OWN, *map(replaces, OURS)):
+        rest = rest.replace(known, "")
+    assert "\ufffd" not in rest and not re.search("eras|replac", rest, re.I), (
+        f"a yes might erase files that are not a test's: {text}")
+
+
+def say_yes(target, check=check_harmless) -> tuple[float, float]:
+    """The only way to answer yes; (when it was asked, when answered)."""
+    def both(text):
+        check_harmless(text)
+        check(text)
+    _, shown = question(target, both)
+    return shown, answer(target, "enter")
+
+
+ASKED = ("Run UF2 Test Guest? PicoDeck will copy it into flash memory first. {}"
+         "It runs outside PicoDeck. To come back: turn it off and on (or press reset).")
+
+
+@pytest.mark.parametrize("text, harmless", [
+    (ASKED.format(""), True),
+    (ASKED.format(KEEPS + " "), True),
+    (ASKED.format(ERASES_OWN + " "), True),
+    (ASKED.format(replaces(SAVE_A) + " "), True),
+    (ASKED.format(replaces("BareMSX") + " "), False),
+    (ASKED.format(replaces(SAVE_A + "2") + " "), False),
+    (ASKED.format(replaces(SAVE_A) + " " + replaces("pshell") + " "), False),
+    (ASKED.format("Its saved files will be er\ufffdsed. "), False),
+    (ASKED.format("")[:60], False),
+    ("", False),
+    (None, False),
+])
+def test_yes_only_to_a_harmless_question(monkeypatch, text, harmless):
+    keys = []
+    target = type("T", (), {"screenshot": lambda s: b"",
+                            "keypress": lambda s, k: keys.append(k)})()
+    here = globals()
+    monkeypatch.setitem(here, "wait_for_dialog", lambda *a: 0.0)
+    monkeypatch.setitem(here, "dialog_text", lambda png: text)
+    if harmless:
+        say_yes(target)
+        assert keys == ["enter"]
+    else:
+        with pytest.raises(AssertionError):
+            say_yes(target)
+        assert keys == ["esc"]
+
+
+def test_a_failed_check_closes_the_question(monkeypatch):
+    keys = []
+    target = type("T", (), {"screenshot": lambda s: b"",
+                            "keypress": lambda s, k: keys.append(k)})()
+    monkeypatch.setitem(globals(), "wait_for_dialog", lambda *a: 0.0)
+    monkeypatch.setitem(globals(), "dialog_text", lambda png: ASKED.format(""))
+    with pytest.raises(AssertionError):
+        say_yes(target, lambda text: check_question(text, None, SAVE_A))
+    assert keys == ["esc"]
 
 
 def guest_port(target) -> str | None:
@@ -415,7 +496,7 @@ GUEST storage before=blank count=0
 GUEST storage after=kept count=1
 GUEST speed before_us=3522 after_us=3521 ratio=99
 GUEST beyond erase=stopped program=stopped
-GUEST wrap erase=stopped program=ran
+GUEST wrap erase=skipped program=ran
 GUEST outside low=00000001,00000001 other=00000002,00000002 records=00000003,00000004
 GUEST own first=00000005,00000005
 GUEST end"""
@@ -425,7 +506,7 @@ def test_parse_save_report():
     assert parse_save_report(SAVE_REPORT) == {
         "build": "B", "nonce": "01234567", "base": 0x800000, "xip": (3, 3),
         "ratio": 99, "before": ("blank", 0), "after": ("kept", 1),
-        "beyond": ("stopped", "stopped"), "wrap": ("stopped", "ran"),
+        "beyond": ("stopped", "stopped"), "wrap": ("skipped", "ran"),
         "low": ("00000001",) * 2, "other": ("00000002",) * 2,
         "records": ("00000003", "00000004"), "first": ("00000005",) * 2}
 
@@ -553,8 +634,7 @@ def test_1_a_guest_the_bootrom_refuses(target):
     push(target, NAME, unbootable())
 
     launch(target)
-    wait_for_dialog(target)
-    answer(target, "enter")
+    say_yes(target)
     assert target.wait_gone(30.0), "it did not reboot after the install"
     wait_for_picodeck(target)
 
@@ -586,8 +666,7 @@ def test_2_install_run_and_return(target, record_property):
     needs("refused")
     target.write_file(FILE, guest("A"))
     sent = launch(target)
-    asked = wait_for_dialog(target)
-    yes = answer(target, "enter")
+    asked, yes = say_yes(target)
     S.report, up = read_guest(target)
     S.times = {"read, check, ask": asked - sent, "write, start": up - yes}
     for k, v in S.times.items():
@@ -695,8 +774,7 @@ def test_6_a_changed_file_is_installed_again(target):
     old = our_slot(guest_info(target))
     target.write_file(FILE, guest("B"))
     launch(target)
-    wait_for_dialog(target)
-    answer(target, "enter")
+    say_yes(target)
     r, _ = read_guest(target)
     wait_for_picodeck(target)
     info = guest_info(target)
@@ -709,13 +787,7 @@ def test_6_a_changed_file_is_installed_again(target):
 
 # ── Programs that save to flash ─────────────────────────────────────────────
 
-KEEPS = "The program keeps its saved files in flash memory, not on the SD card."
-ERASES_OWN = "This erases its saved files."
 COPY_TIMEOUT = 120.0  # the whole slot is erased: 64 blocks, up to 2 s each
-
-
-def replaces(name: str) -> str:
-    return f"This replaces {name}, and its saved files will be erased."
 
 
 def folder(slot: dict) -> str:
@@ -758,9 +830,8 @@ def copy_saver(target, name: str, build: str) -> tuple[dict, dict, dict, dict]:
     data = saver(build)
     push(target, name, data)
     launch(target, name)
-    text, _ = question(target)
-    check_question(text, before["slots"][at], name)
-    yes = answer(target, "enter")
+    _, yes = say_yes(
+        target, lambda text: check_question(text, before["slots"][at], name))
     r, up = read_guest(target, COPY_TIMEOUT, parse_save_report)
     print(f"write, start: {up - yes:.2f} s")
     wait_for_picodeck(target)
@@ -768,7 +839,7 @@ def copy_saver(target, name: str, build: str) -> tuple[dict, dict, dict, dict]:
     assert info["err"] == 0, info
     slot = our_slot(info, name)
     assert slot["slot"] == at, (before, info)
-    assert slot["saves"], slot
+    assert slot["saves"] and slot["patch"] >= 1, slot
     assert slot["len"] == image_len(data) + 256, slot
     assert info["slots"][1 - at] == before["slots"][1 - at], (before, info)
     return before, info, slot, r
@@ -837,10 +908,13 @@ def test_10_replacing_one_asks_and_names_it(target):
     target.write_file(FILE, guest("A"))
     uptime = target.status()["uptime_ms"]
     launch(target)
-    text, _ = question(target)
-    decline(target, uptime)  # before any assert: the question must not stay open
-    assert replaces(SAVE_A) in text, text
-    assert KEEPS not in text and ERASES_OWN not in text, text
+
+    def check(text):
+        assert replaces(SAVE_A) in text, text
+        assert KEEPS not in text and ERASES_OWN not in text, text
+
+    question(target, check)
+    decline(target, uptime)
     assert guest_info(target) == before
     assert error_log(target) == log, "declining is not an error"
     run_saver(target, SAVE_A, "A", 4)
