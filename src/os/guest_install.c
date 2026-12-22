@@ -2,9 +2,13 @@
 // reboot: a mutex may be held for ever, and umm_malloc, FatFS, stdio and the
 // network may be half-updated.  So from guest_core1_stop() on: no allocation,
 // no SD card, no printf, and guest_boot_request() or guest_boot_fail() are the
-// only ways out.  Check every function added there down to its locks.  Nothing
-// writes PSRAM there either: the SDK may leave its QMI write mode changed after
-// a flash operation (flash_rp2350_restore_qmi_cs1).
+// only ways out.  Check every function added there down to its locks.  The
+// image is read from PSRAM between flash operations.  That works because the
+// boot ROM knows of no device on CS1 (FLASH_DEVINFO): it then leaves the PSRAM
+// in quad mode and the SDK puts its QMI read settings back.  With one declared
+// the ROM would send it an XIP exit and the SDK would leave serial read and
+// write settings (flash_rp2350_restore_qmi_cs1), so guest_install() refuses.
+// Nothing writes PSRAM there, to depend on no more than that.
 #include "guest_install.h"
 
 #include "guest_boot.h"
@@ -36,14 +40,36 @@ typedef struct {
     guest_record_t rec;
 } records_t;
 
-int guest_installed_slot(const char *path, uint32_t file_size, uint32_t mtime) {
+static const guest_record_t *record(int slot) {
+    return (const guest_record_t *)(XIP_BASE + guest_record_offset(slot));
+}
+
+guest_match_t guest_installed(const char *path, uint32_t file_size,
+                              uint32_t mtime, int *slot) {
     for (int i = 0; i < GUEST_SLOT_COUNT; i++) {
-        const guest_record_t *r =
-            (const guest_record_t *)(XIP_BASE + guest_record_offset(i));
-        if (guest_record_matches(r, path, file_size, mtime))
-            return i;
+        guest_match_t m = guest_record_match(record(i), path, file_size, mtime,
+                                             sdcard_no_rtc_time());
+        if (m != GUEST_MATCH_NONE) {
+            *slot = i;
+            return m;
+        }
     }
-    return -1;
+    return GUEST_MATCH_NONE;
+}
+
+bool guest_slot_has_image(int slot, uint32_t image_len, uint32_t image_crc) {
+    return guest_record_has_image(record(slot), image_len, image_crc);
+}
+
+uint32_t guest_image_crc(const uint8_t *image, uint32_t image_len) {
+    uint32_t crc = 0;
+    for (uint32_t off = 0; off < image_len; off += GUEST_ERASE_BLOCK) {
+        uint32_t n = image_len - off;
+        crc = guest_crc32(crc, image + off,
+                          n < GUEST_ERASE_BLOCK ? n : GUEST_ERASE_BLOCK);
+        watchdog_update();
+    }
+    return crc;
 }
 
 // ── After Core 1 has stopped ────────────────────────────────────────────────
@@ -119,30 +145,28 @@ static bool pause_core1(void) {
         watchdog_update();
         sleep_ms(1);
     }
-    if (!g_core1_paused)
+    // Read once: it may acknowledge just after the last look.
+    bool paused = g_core1_paused;
+    if (!paused)
         g_core1_pause = false;
-    return g_core1_paused;
+    return paused;
 }
 
 const char *guest_install(const char *name, const char *path,
                           uint32_t file_size, uint32_t mtime,
-                          const uint8_t *image, uint32_t image_len) {
+                          const uint8_t *image, uint32_t image_len,
+                          uint32_t image_crc) {
+    // The PSRAM would stop answering at the first flash operation (above).
+    if (flash_devinfo_get_cs_size(1) != FLASH_DEVINFO_SIZE_NONE)
+        return "This board tells its boot ROM about its PSRAM, so PicoDeck can't install programs.";
     records_t *r = umm_malloc(sizeof(*r));
     if (!r)
         return "Not enough free memory to install this program. Reboot and try again.";
     for (int i = 0; i < GUEST_SLOT_COUNT; i++)
-        memcpy(&r->recs[i], (const void *)(XIP_BASE + guest_record_offset(i)),
-               sizeof(r->recs[i]));
+        r->recs[i] = *record(i);
     int slot = guest_slot_choose(r->recs, path);
-    uint32_t crc = 0;
-    for (uint32_t off = 0; off < image_len; off += GUEST_ERASE_BLOCK) {
-        uint32_t n = image_len - off;
-        crc = guest_crc32(crc, image + off,
-                          n < GUEST_ERASE_BLOCK ? n : GUEST_ERASE_BLOCK);
-        watchdog_update();
-    }
     if (!guest_record_make(&r->rec, path, guest_next_seq(r->recs), file_size,
-                           mtime, image_len, crc, 0)) {
+                           mtime, image_len, image_crc, 0)) {
         umm_free(r);
         return "The path of this file is too long.";
     }

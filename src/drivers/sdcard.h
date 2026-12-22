@@ -124,6 +124,10 @@ typedef struct {
     uint16_t ftime;
 } sdcard_stat_t;
 
+// The date << 16 | time that every file written here gets, as FatFS runs with no
+// clock (FF_FS_NORTC); 0 if it has one.
+uint32_t sdcard_no_rtc_time(void);
+
 // Fills *out with metadata for path. Returns false if path not found.
 bool sdcard_stat(const char *path, sdcard_stat_t *out);
 

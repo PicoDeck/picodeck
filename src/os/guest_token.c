@@ -17,6 +17,8 @@ const char *guest_err_text(guest_err_t err) {
         return "The program did not start: the Pico's boot ROM refused it.";
     case GUEST_ERR_VERIFY:
         return "Installing failed: the flash did not read back what was written.";
+    case GUEST_ERR_REFUSED:
+        return "Installing stopped: PicoDeck was about to write outside the program's part of flash.";
     case GUEST_ERR_COUNT:
         break;
     }

@@ -60,10 +60,21 @@ static bool same_path(const char *a, const char *b) {
     return *a == *b;
 }
 
-bool guest_record_matches(const guest_record_t *rec, const char *path,
-                          uint32_t size, uint32_t mtime) {
-    return guest_record_valid(rec) && rec->file_size == size &&
-           rec->mtime == mtime && same_path(rec->path, path);
+guest_match_t guest_record_match(const guest_record_t *rec, const char *path,
+                                 uint32_t size, uint32_t mtime,
+                                 uint32_t no_rtc_time) {
+    if (!guest_record_valid(rec) || rec->file_size != size ||
+        !same_path(rec->path, path))
+        return GUEST_MATCH_NONE;
+    if (mtime == 0 || mtime == no_rtc_time)
+        return GUEST_MATCH_IMAGE;
+    return rec->mtime == mtime ? GUEST_MATCH_FILE : GUEST_MATCH_NONE;
+}
+
+bool guest_record_has_image(const guest_record_t *rec, uint32_t image_len,
+                            uint32_t image_crc) {
+    return guest_record_valid(rec) && rec->image_len == image_len &&
+           rec->image_crc == image_crc;
 }
 
 // Whether a was installed after b.

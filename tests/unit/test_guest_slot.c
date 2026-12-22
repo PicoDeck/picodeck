@@ -147,23 +147,54 @@ static void test_torn(void) {
   }
 }
 
-static void test_matches(void) {
+#define T_FILE  0x5B961234u  // a computer's time
+#define T_NORTC 0x5A210000u  // what PicoDeck stamps every file it writes with
+
+static void test_match(void) {
   const guest_record_t r = complete_rec(PATH_A, 1);
-  CHECK(guest_record_matches(&r, PATH_A, 1000, 0x5B961234u));
-  CHECK(guest_record_matches(&r, "/PICO2-APPS/NES.UF2", 1000, 0x5B961234u));
-  CHECK(!guest_record_matches(&r, PATH_B, 1000, 0x5B961234u));
-  CHECK(!guest_record_matches(&r, "/pico2-apps/nes.uf", 1000, 0x5B961234u));
-  CHECK(!guest_record_matches(&r, PATH_A "x", 1000, 0x5B961234u));
-  CHECK(!guest_record_matches(&r, PATH_A, 1001, 0x5B961234u));
-  CHECK(!guest_record_matches(&r, PATH_A, 1000, 0x5B961235u));
+  CHECK_EQ_INT(guest_record_match(&r, PATH_A, 1000, T_FILE, T_NORTC), GUEST_MATCH_FILE);
+  CHECK_EQ_INT(guest_record_match(&r, "/PICO2-APPS/NES.UF2", 1000, T_FILE, T_NORTC),
+               GUEST_MATCH_FILE);
+  CHECK_EQ_INT(guest_record_match(&r, PATH_B, 1000, T_FILE, T_NORTC), GUEST_MATCH_NONE);
+  CHECK_EQ_INT(guest_record_match(&r, "/pico2-apps/nes.uf", 1000, T_FILE, T_NORTC),
+               GUEST_MATCH_NONE);
+  CHECK_EQ_INT(guest_record_match(&r, PATH_A "x", 1000, T_FILE, T_NORTC), GUEST_MATCH_NONE);
+  CHECK_EQ_INT(guest_record_match(&r, PATH_A, 1001, T_FILE, T_NORTC), GUEST_MATCH_NONE);
+  CHECK_EQ_INT(guest_record_match(&r, PATH_A, 1000, T_FILE + 1, T_NORTC), GUEST_MATCH_NONE);
 
   // Only letters fold: '@' and '`' differ by the same bit.
   const guest_record_t at = complete_rec("/a@.uf2", 1);
-  CHECK(!guest_record_matches(&at, "/a`.uf2", 1000, 0x5B961234u));
+  CHECK_EQ_INT(guest_record_match(&at, "/a`.uf2", 1000, T_FILE, T_NORTC), GUEST_MATCH_NONE);
 
   guest_record_t bad = r;
   bad.complete = 0xFFFFFFFFu;
-  CHECK(!guest_record_matches(&bad, PATH_A, 1000, 0x5B961234u));
+  CHECK_EQ_INT(guest_record_match(&bad, PATH_A, 1000, T_FILE, T_NORTC), GUEST_MATCH_NONE);
+  CHECK_EQ_INT(guest_record_match(&bad, PATH_A, 1000, T_NORTC, T_NORTC), GUEST_MATCH_NONE);
+}
+
+// A rebuilt program of the same size, written by PicoDeck both times, has the
+// same path, size and time: only its contents tell.
+static void test_match_time_unknown(void) {
+  guest_record_t r;
+  CHECK(guest_record_make(&r, PATH_A, 1, 1000, T_NORTC, 512, 0xCAFE, 0));
+  guest_record_complete(&r);
+  CHECK_EQ_INT(guest_record_match(&r, PATH_A, 1000, T_NORTC, T_NORTC), GUEST_MATCH_IMAGE);
+  CHECK(guest_record_has_image(&r, 512, 0xCAFE));
+  CHECK(!guest_record_has_image(&r, 512, 0xCAFF));
+  CHECK(!guest_record_has_image(&r, 768, 0xCAFE));
+  // Not another file, nor one with a real time.
+  CHECK_EQ_INT(guest_record_match(&r, PATH_B, 1000, T_NORTC, T_NORTC), GUEST_MATCH_NONE);
+  CHECK_EQ_INT(guest_record_match(&r, PATH_A, 1001, T_NORTC, T_NORTC), GUEST_MATCH_NONE);
+  CHECK_EQ_INT(guest_record_match(&r, PATH_A, 1000, T_FILE, T_NORTC), GUEST_MATCH_NONE);
+  // Installed from a computer's copy, then written again by PicoDeck.
+  const guest_record_t host = complete_rec(PATH_A, 1);
+  CHECK_EQ_INT(guest_record_match(&host, PATH_A, 1000, T_NORTC, T_NORTC), GUEST_MATCH_IMAGE);
+  // No date at all is no time either.
+  CHECK(guest_record_make(&r, PATH_A, 1, 1000, 0, 512, 0xCAFE, 0));
+  guest_record_complete(&r);
+  CHECK_EQ_INT(guest_record_match(&r, PATH_A, 1000, 0, T_NORTC), GUEST_MATCH_IMAGE);
+  r.complete = 0;
+  CHECK(!guest_record_has_image(&r, 512, 0xCAFE));
 }
 
 static void test_choose(void) {
@@ -225,7 +256,8 @@ int main(void) {
   test_path_fit();
   test_invalid();
   test_torn();
-  test_matches();
+  test_match();
+  test_match_time_unknown();
   test_choose();
   test_seq();
   return check_report("test_guest_slot");

@@ -42,8 +42,11 @@ guest_err_t guest_write_install(const guest_flash_ops_t *ops, int slot,
     // The old record goes before the image it vouches for.
     *detail = rec_off;
     if (len == 0 || len > GUEST_SLOT_SIZE ||
-        !erase(ops, slot, rec_off, GUEST_SECTOR_SIZE))
-        return GUEST_ERR_VERIFY;
+        !guest_write_allowed(slot, rec_off, GUEST_SECTOR_SIZE))
+        return GUEST_ERR_REFUSED;
+    ops->progress(ops->ctx, 0, len);
+    if (!erase(ops, slot, rec_off, GUEST_SECTOR_SIZE))
+        return GUEST_ERR_REFUSED;
     ops->read(ops->ctx, rec_off, staging, sizeof *rec);
     if (guest_record_valid((const guest_record_t *)(const void *)staging))
         return GUEST_ERR_VERIFY;
@@ -53,13 +56,13 @@ guest_err_t guest_write_install(const guest_flash_ops_t *ops, int slot,
         *detail = base + off;
         if (off % GUEST_ERASE_BLOCK == 0 &&
             !erase(ops, slot, base + off, GUEST_ERASE_BLOCK))
-            return GUEST_ERR_VERIFY;
+            return GUEST_ERR_REFUSED;
         uint32_t n = min_u32(len - off, GUEST_SECTOR_SIZE);
         uint32_t padded = (n + GUEST_PAGE_SIZE - 1) & ~(GUEST_PAGE_SIZE - 1);
         memcpy(staging, image + off, n);
         memset(staging + n, 0xFF, padded - n);
         if (!program(ops, slot, base + off, staging, padded))
-            return GUEST_ERR_VERIFY;
+            return GUEST_ERR_REFUSED;
         ops->progress(ops->ctx, (off + n) / 2, len);
     }
 
@@ -82,10 +85,10 @@ guest_err_t guest_write_install(const guest_flash_ops_t *ops, int slot,
     *detail = rec_off;
     *want = *rec;
     if (!program(ops, slot, rec_off, staging, sizeof *want))
-        return GUEST_ERR_VERIFY;
+        return GUEST_ERR_REFUSED;
     guest_record_complete(want);
     if (!program(ops, slot, rec_off, staging, sizeof *want))
-        return GUEST_ERR_VERIFY;
+        return GUEST_ERR_REFUSED;
     ops->read(ops->ctx, rec_off, got, sizeof *got);
     if (memcmp(got, want, sizeof *want) != 0 || !guest_record_valid(got))
         return GUEST_ERR_VERIFY;

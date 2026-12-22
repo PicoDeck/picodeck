@@ -169,6 +169,18 @@ static void test_read_file_walks_the_path_once(void) {
 
 // The launcher skips its rescan unless this moved: every way to change /apps
 // must move it, and a game saving under /data must not, or nothing is saved.
+// What a UF2 written here looks like to the guest records (guest_record_match).
+static void test_no_rtc_time(void) {
+  reset();
+  sdfile_t f = sdcard_fopen("/t.uf2", "w");
+  CHECK_EQ_INT(sdcard_fwrite(f, "x", 1), 1);
+  sdcard_fclose(f);
+  sdcard_stat_t st;
+  CHECK(sdcard_stat("/t.uf2", &st));
+  CHECK(sdcard_no_rtc_time() != 0);
+  CHECK_EQ_U32((uint32_t)st.fdate << 16 | st.ftime, sdcard_no_rtc_time());
+}
+
 static void test_apps_generation(void) {
   reset();
   CHECK(sdcard_mkdir("/apps/a"));
@@ -428,6 +440,7 @@ int main(void) {
   test_small_transfers_do_not_feed();
   test_read_file_walks_the_path_once();
   test_apps_generation();
+  test_no_rtc_time();
   test_read_error_is_minus_one_after_a_partial_read();
   test_full_card_is_a_short_count();
   test_copy_feeds_and_can_stop();

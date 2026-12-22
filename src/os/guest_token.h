@@ -14,6 +14,7 @@ typedef enum {
     GUEST_ERR_RECORD,  // no valid record in the slot; detail: the slot
     GUEST_ERR_START,   // rom_chain_image() returned; detail: its code
     GUEST_ERR_VERIFY,  // the installer read back something else
+    GUEST_ERR_REFUSED, // the installer was about to write elsewhere; detail: where
     GUEST_ERR_COUNT
 } guest_err_t;
 

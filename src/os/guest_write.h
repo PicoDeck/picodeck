@@ -20,7 +20,7 @@ typedef struct {
     void (*erase)(void *ctx, uint32_t off, uint32_t len);
     void (*program)(void *ctx, uint32_t off, const uint8_t *data, uint32_t len);
     void (*read)(void *ctx, uint32_t off, void *dst, uint32_t len);
-    // Called at least once between any two of the above that take long.
+    // Called before the first of the above, then between any that take long.
     void (*progress)(void *ctx, uint32_t done, uint32_t total);
     void *ctx;
 } guest_flash_ops_t;
@@ -33,6 +33,7 @@ bool guest_write_allowed(int slot, uint32_t off, uint32_t len);
 // slot.  staging is GUEST_SECTOR_SIZE bytes, word aligned, that the flash can be
 // programmed from; only it is written to.  GUEST_ERR_NONE only when both read back right; else the
 // slot has no valid record and *detail is the flash offset that failed.
+// GUEST_ERR_REFUSED: guest_write_allowed() said no; nothing more was written.
 guest_err_t guest_write_install(const guest_flash_ops_t *ops, int slot,
                                 const uint8_t *image, const guest_record_t *rec,
                                 uint8_t *staging, uint32_t *detail);

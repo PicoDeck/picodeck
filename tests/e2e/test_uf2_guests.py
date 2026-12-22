@@ -114,7 +114,7 @@ REFUSED = {
     "truncated": (GOOD[:-512], "This UF2 file is incomplete. Copy or download it again."),
     "partial_block": (GOOD[:-100], "This UF2 file is incomplete. Copy or download it again."),
     "empty": (b"", "This UF2 file is incomplete. Copy or download it again."),
-    "not_a_uf2": (b"hello" * 1024, None),
+    "not_a_uf2": (b"hello" * 1024, "This is not a UF2 file, or the file is damaged."),
     "bad_magic": (b"\0" * 1024, "This is not a UF2 file, or the file is damaged."),
     "saves": (uf2gen.uf2(uf2gen.image(code=uf2gen.FLASH_WRITER)),
               "This program saves to flash, which PicoDeck can't run yet."),
@@ -126,7 +126,22 @@ REFUSED = {
                 "This program does not fit in the 4 MB of flash PicoDeck gives it."),
     "ram": (uf2gen.uf2(uf2gen.image(), base=0x20000000),
             "This program runs only from RAM, which PicoDeck can't start."),
-    "no_image_def": (uf2gen.uf2(uf2gen.image(image_def=False)), None),
+    "no_image_def": (uf2gen.uf2(uf2gen.image(image_def=False)),
+                     "This file lacks the start-up information an RP2350 program needs."),
+    "no_family": (uf2gen.uf2(uf2gen.image(), family=None),
+                  "This UF2 file does not say which chip it is for."),
+    "nonsecure": (uf2gen.uf2(uf2gen.image(), family=uf2gen.FAMILY_RP2350_ARM_NS),
+                  "This program is built for Arm non-secure mode, which PicoDeck can't run."),
+    "other_family": (uf2gen.uf2(uf2gen.image(), family=uf2gen.FAMILY_SAMD51),
+                     "This UF2 file is not an RP2350 program."),
+    "overlap": (uf2gen.overlap(),
+                "This UF2 file is damaged: it holds two versions of the same data."),
+    "partition": (uf2gen.uf2(uf2gen.image(partition=True)),
+                  "This file sets up a flash partition table, which PicoDeck can't run."),
+    "image_type": (uf2gen.uf2(uf2gen.image(image_type=uf2gen.TYPE_RISCV_EXE)),
+                   "This file is not marked as a program for the RP2350's Arm cores."),
+    "itself": (uf2gen.uf2(uf2gen.image(name="picodeck")),
+               "This is PicoDeck itself. Update it from the App Store instead."),
 }
 
 
@@ -140,10 +155,9 @@ def test_refusals(sim_factory, test_sd_card, case):
     outcome = _launch(sim, case)
     assert outcome["result"] == "load_failed", outcome
     assert "needs hardware" not in outcome["error"], outcome
-    if text:
-        assert text in outcome["error"], outcome
-        log = (sd / "system" / "error.log").read_text()
-        assert case in log and text in log
+    assert text in outcome["error"], outcome
+    log = (sd / "system" / "error.log").read_text()
+    assert case in log and text in log
     assert not (sd / "system" / "running.txt").exists()
     assert case in _listing(sim)  # the launcher goes on
 

@@ -27,6 +27,7 @@
 typedef struct {
     uf2_plan_t plan;
     char path[200];
+    int maybe_slot;  // may hold this image already (GUEST_MATCH_IMAGE), or -1
     char msg[480];
     uint8_t chunk[READ_CHUNK];
 } job_t;
@@ -102,10 +103,15 @@ static bool start(const app_entry_t *app, job_t *job, const sdcard_stat_t *st,
     refuse(app, "This program is fine, but starting it needs hardware", job->path);
     return false;
 #else
+    uint32_t crc = guest_image_crc(image, job->plan.image_len);
+    if (job->maybe_slot >= 0 &&
+        guest_slot_has_image(job->maybe_slot, job->plan.image_len, crc))
+        guest_boot_request(job->maybe_slot);
     if (!confirm(job, app->name))
         return true;
     const char *why = guest_install(app->name, job->path, st->size,
-                                    guest_mtime(st), image, job->plan.image_len);
+                                    guest_mtime(st), image, job->plan.image_len,
+                                    crc);
     refuse(app, why, job->path);
     return false;
 #endif
@@ -123,9 +129,11 @@ static bool run_checked(const app_entry_t *app, job_t *job) {
         refuse(app, guest_err_text(GUEST_ERR_CHIP), job->path);
         return false;
     }
-    int slot = guest_installed_slot(job->path, st.size, guest_mtime(&st));
-    if (slot >= 0)
+    int slot = -1;
+    guest_match_t match = guest_installed(job->path, st.size, guest_mtime(&st), &slot);
+    if (match == GUEST_MATCH_FILE)
         guest_boot_request(slot);
+    job->maybe_slot = slot;
 #endif
     // A cut-off copy, before spending the time to read it.
     if (st.size == 0 || st.size % UF2_BLOCK_SIZE != 0) {

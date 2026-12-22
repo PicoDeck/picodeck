@@ -21,6 +21,7 @@ typedef struct {
   uint32_t outside;    // operations outside the slot and its record
   uint32_t erases, small_erases;
   uint32_t max_gap, last_done;
+  bool shown_first;    // the progress screen came before the first operation
 } flash_t;
 
 static flash_t s_f;
@@ -69,6 +70,7 @@ static void f_read(void *ctx, uint32_t off, void *dst, uint32_t len) {
 static void f_progress(void *ctx, uint32_t done, uint32_t total) {
   (void)ctx;
   CHECK(done >= s_f.last_done && done <= total);
+  if (done == 0 && s_f.ops == 0) s_f.shown_first = true;
   if (done - s_f.last_done > s_f.max_gap) s_f.max_gap = done - s_f.last_done;
   s_f.last_done = done;
 }
@@ -123,7 +125,7 @@ static void test_happy(void) {
       uint32_t detail = 0;
       CHECK_EQ_INT(install(slot, k_len[i], &detail), GUEST_ERR_NONE);
       CHECK(image_there(slot, k_len[i]));
-      CHECK(guest_record_matches(rec_at(slot), NEW_PATH, 1000, 77));
+      CHECK_EQ_INT(guest_record_match(rec_at(slot), NEW_PATH, 1000, 77, 0), GUEST_MATCH_FILE);
       CHECK_EQ_U32(rec_at(slot)->image_len, k_len[i]);
       CHECK_EQ_U32(s_f.outside, 0);
       // The rest of the erased blocks is blank, not the old guest.
@@ -134,6 +136,7 @@ static void test_happy(void) {
       CHECK_EQ_U32(s_f.small_erases, 1);
       CHECK_EQ_U32(s_f.erases, 1 + (k_len[i] + GUEST_ERASE_BLOCK - 1) / GUEST_ERASE_BLOCK);
       CHECK(s_f.max_gap <= GUEST_SECTOR_SIZE);
+      CHECK(s_f.shown_first);
     }
   }
 }
@@ -237,7 +240,7 @@ static void test_bad_arguments(void) {
   for (unsigned i = 0; i < 3; i++) {
     reset(0);
     uint32_t detail;
-    CHECK(install(k_slots[i], 4096, &detail) != GUEST_ERR_NONE);
+    CHECK_EQ_INT(install(k_slots[i], 4096, &detail), GUEST_ERR_REFUSED);
     CHECK_EQ_U32(s_f.ops, 0);
   }
   static const uint32_t k_lens[] = {0, GUEST_SLOT_SIZE + 256, 0xFFFFFF00u};
@@ -246,7 +249,8 @@ static void test_bad_arguments(void) {
     guest_record_t r = new_rec(4096);
     r.image_len = k_lens[i];
     uint32_t detail;
-    CHECK(guest_write_install(&k_ops, 0, s_image, &r, s_staging, &detail) != GUEST_ERR_NONE);
+    CHECK_EQ_INT(guest_write_install(&k_ops, 0, s_image, &r, s_staging, &detail),
+                 GUEST_ERR_REFUSED);
     CHECK_EQ_U32(s_f.ops, 0);
   }
 }

@@ -68,9 +68,23 @@ void guest_record_complete(guest_record_t *rec);
 
 bool guest_record_valid(const guest_record_t *rec);
 
-// A valid record of this very file.  Paths compare ignoring ASCII case (FAT).
-bool guest_record_matches(const guest_record_t *rec, const char *path,
-                          uint32_t size, uint32_t mtime);
+typedef enum {
+    GUEST_MATCH_NONE,
+    GUEST_MATCH_FILE,  // a valid record of this very file: start it
+    GUEST_MATCH_IMAGE, // perhaps: read it and ask guest_record_has_image()
+} guest_match_t;
+
+// Whether rec is of the file with this path, size and time.  Paths compare
+// ignoring ASCII case (FAT).  no_rtc_time is the one time PicoDeck, which sets
+// no clock for its files, gives everything it writes: a file with it, or with
+// none (0), can have changed without showing it.
+guest_match_t guest_record_match(const guest_record_t *rec, const char *path,
+                                 uint32_t size, uint32_t mtime,
+                                 uint32_t no_rtc_time);
+
+// A valid record whose image has this length and guest_crc32.
+bool guest_record_has_image(const guest_record_t *rec, uint32_t image_len,
+                            uint32_t image_crc);
 
 // The slot to install path into: the one already holding that path, else an
 // empty one, else the least recently installed.
