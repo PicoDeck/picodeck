@@ -21,7 +21,7 @@ The launcher lists 64 entries at most, apps and UF2 programs together.
 
 ## Start it
 
-The first time, PicoDeck checks the file and asks before it runs it. Answer **Enter** for yes, **Esc** for no. Nothing has changed until you say yes. PicoDeck then copies the program into flash memory and starts it.
+The first time, PicoDeck checks the file and asks before it runs it. Answer **Enter** for yes, **Esc** for no. Nothing has changed until you say yes. PicoDeck then copies the program into flash memory and starts it. That takes a few seconds, or about 20 for a program that [keeps saved files](#programs-that-save-files) there.
 
 The copy is only needed the first time: after that, the program starts without a question. If its file has changed, PicoDeck asks and copies the new one.
 
@@ -41,6 +41,8 @@ The saved files are still there each time you start the program, and after an up
 Answer **Esc** and nothing is erased. **There is no backup**: PicoDeck cannot copy these files to the card, and erased files cannot be brought back. If the program can copy its files to the card itself, do that before you say yes.
 
 If you rename or move the `.uf2` file, PicoDeck takes it for another program, which starts without the saved files. They stay under the old name until that copy is replaced.
+
+PicoDeck recognises such programs by the SDK functions they use. One that writes to flash in a way it does not notice could damage the saved files of the other program. PicoDeck itself stays protected.
 
 ## Come back to PicoDeck
 
@@ -93,6 +95,8 @@ On a real PicoCalc:
 | Fuzix v1.1 | Starts. Its text goes to the screen with USB unplugged, and to the computer over USB otherwise. It needs its own disk partition on the card, which was not tried: without one it stops with `panic: no root`. |
 | Pico Shell (pshell) | Did not work: it hangs when it formats its storage. It does the same without PicoDeck on the PicoCalc used here. |
 | BareMSX | Did not work: the screen stays black. It does the same without PicoDeck on the PicoCalc used here. |
+
+PicoDeck refuses these, because they save to flash in a way it doesn't recognise: PicoMite 6.00.02 RC23, SMS Plus 0.2 and Picoware.
 
 Many programs need their own files on the card. A "file not found" message once a program is running comes from that program, not from PicoDeck: its own instructions say what to copy, and where.
 

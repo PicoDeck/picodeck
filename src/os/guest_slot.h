@@ -31,6 +31,9 @@ static inline uint32_t guest_record_offset(int slot) {
 }
 
 #define GUEST_RECORD_MAGIC    0x54534750u  // "PGST"
+// A record of another version is not valid, so its slot counts as empty and is
+// copied over without the warning about saved files.  Raise this only together
+// with code that still knows the old version.
 #define GUEST_RECORD_VERSION  1u
 #define GUEST_RECORD_COMPLETE 0x454E4F44u  // "DONE"
 #define GUEST_PATH_MAX        212          // including the NUL
