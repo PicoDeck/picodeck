@@ -33,6 +33,9 @@ picodeck_fuzz_target(fuzz_elf_plan SOURCES ${PICODECK_ROOT}/src/os/elf_plan.c)
 picodeck_fuzz_target(fuzz_uf2_plan SOURCES ${PICODECK_ROOT}/src/os/uf2_plan.c)
 picodeck_fuzz_target(fuzz_uf2_patch SOURCES ${PICODECK_ROOT}/src/os/uf2_patch.c
                      INCLUDES ${PICODECK_ROOT}/tests/unit)
+picodeck_fuzz_target(fuzz_uf2_stub SOURCES ${PICODECK_ROOT}/src/os/uf2_stub.c
+                     ${PICODECK_ROOT}/src/os/uf2_plan.c
+                     INCLUDES ${PICODECK_ROOT}/tests/unit)
 picodeck_fuzz_target(fuzz_app_manifest SOURCES ${PICODECK_ROOT}/src/os/app_manifest.c)
 picodeck_fuzz_target(fuzz_fs_grant SOURCES ${PICODECK_ROOT}/src/os/fs_path.c ${PICODECK_ROOT}/src/os/mv_path.c)
 picodeck_fuzz_target(fuzz_file_types

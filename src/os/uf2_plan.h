@@ -55,6 +55,9 @@ typedef enum {
     UF2_ERR_PICODECK,       // program name is picodeck
     UF2_ERR_SAVES_TO_FLASH, // for callers of uf2_scan_flash_writers()
     UF2_ERR_WRITER_UNKNOWN, // from uf2_patch_flash_writers()
+    UF2_ERR_SEALED,         // from uf2_add_start_stub(), as are the next two
+    UF2_ERR_START_UNKNOWN,
+    UF2_ERR_NO_ROOM,
 } uf2_err_t;
 
 typedef struct {
@@ -74,6 +77,19 @@ uf2_err_t uf2_plan_block(uf2_plan_t *plan, const uint8_t block[UF2_BLOCK_SIZE],
 
 // image is the buffer the blocks went into.
 uf2_err_t uf2_plan_finish(uf2_plan_t *plan, const uint8_t *image);
+
+// What uf2_plan_finish() checks of the boot information, for code that changes
+// an image it accepted.
+typedef struct {
+    uint32_t end;  // of the block that ends highest in the image
+    bool sealed;   // a hash, signature or salt item, in any block
+    bool plain;    // no item but IMAGE_TYPE (exactly an Arm secure RP2350 EXE)
+                   // and IGNORED: the bootrom takes SP and the entry point from
+                   // the vector table at the image's start
+} uf2_boot_t;
+
+// Same errors as uf2_plan_finish(); info is set only on UF2_OK.
+uf2_err_t uf2_boot_info(const uint8_t *image, uint32_t len, uf2_boot_t *info);
 
 // Copies n bytes at image offset image_off; false if it cannot.
 typedef bool (*uf2_read_fn)(void *ctx, uint32_t image_off, void *dst,
